@@ -11,6 +11,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/wireops/wireops/internal/deploymetrics"
 	"github.com/wireops/wireops/internal/protocol"
+	"github.com/wireops/wireops/internal/statemetrics"
 	"github.com/wireops/wireops/internal/sync"
 )
 
@@ -113,6 +114,14 @@ func CollectAll(ctx context.Context, app core.App, dispatcher sync.WorkerDispatc
 	// so they're written once here rather than per-connection like the
 	// worker-sourced metrics below.
 	sb.WriteString(deploymetrics.Serialize())
+
+	// Repository fetch health and stack status counts, read from the
+	// database so they are right from the first scrape after a restart.
+	state, err := statemetrics.Serialize(app)
+	if err != nil {
+		return "", err
+	}
+	sb.WriteString(state)
 
 	for res := range ch {
 		if res.err != nil {

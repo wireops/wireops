@@ -334,7 +334,7 @@ list comes from `rbac.CapabilitiesFor`, derived from the same
 ### Metrics (`monitoring` role or higher; API key on service account)
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/metrics` | Aggregated Prometheus metrics (canonical; same port as UI) |
+| `GET` | `/metrics` | Aggregated Prometheus metrics (canonical; same port as UI): per-worker `wireops_worker_*`, deploy timeline `wireops_deploy_phase_*`, and control-plane state `wireops_repository_*` / `wireops_stacks` (`internal/statemetrics`) |
 | `GET` | `/api/custom/metrics` | Alias of `/metrics` |
 | `GET` | `/api/custom/workers/{id}/metrics` | Metrics from a single connected worker |
 

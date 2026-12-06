@@ -33,6 +33,7 @@ import (
 	"github.com/wireops/wireops/internal/registry"
 	"github.com/wireops/wireops/internal/safepath"
 	"github.com/wireops/wireops/internal/secrets"
+	"github.com/wireops/wireops/internal/statemetrics"
 )
 
 // WorkerDispatcher defines how the reconciler sends compose commands to workers.
@@ -1941,8 +1942,17 @@ func freshTimeout(parent context.Context, d time.Duration) (context.Context, con
 	return ctx, func() { stop(); cancel() }
 }
 
-func (r *Reconciler) cloneOrFetchWithRetry(ctx context.Context, repoID, gitURL, branch string, auth transport.AuthMethod, workspace string) (*gogit.Repository, error) {
+func (r *Reconciler) cloneOrFetchWithRetry(ctx context.Context, repoID, gitURL, branch string, auth transport.AuthMethod, workspace string) (_ *gogit.Repository, err error) {
 	const maxAttempts = 3
+
+	// Count every give-up for wireops_repository_fetch_failures_total, except
+	// when the caller cancelled (server shutdown): that is not the remote
+	// failing.
+	defer func() {
+		if err != nil && !errors.Is(ctx.Err(), context.Canceled) {
+			statemetrics.RecordFetchFailure(repoID)
+		}
+	}()
 
 	var lastErr error
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
