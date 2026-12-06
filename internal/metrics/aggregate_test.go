@@ -244,3 +244,45 @@ func TestCollectWorkerOffline(t *testing.T) {
 		t.Fatal("expected error for offline worker")
 	}
 }
+
+func TestCollectAllIncludesRepositoryAndStackMetrics(t *testing.T) {
+	app := newMetricsTestApp(t)
+	repos := core.NewBaseCollection("repositories")
+	repos.Fields.Add(&core.TextField{Name: "name"})
+	repos.Fields.Add(&core.SelectField{Name: "status", Values: []string{"connected", "error"}})
+	repos.Fields.Add(&core.DateField{Name: "last_fetched_at"})
+	if err := app.Save(repos); err != nil {
+		t.Fatalf("save repositories collection: %v", err)
+	}
+	stacks := core.NewBaseCollection("stacks")
+	stacks.Fields.Add(&core.SelectField{Name: "status", Values: []string{"active", "error"}})
+	if err := app.Save(stacks); err != nil {
+		t.Fatalf("save stacks collection: %v", err)
+	}
+	repo := core.NewRecord(repos)
+	repo.Set("name", "infra")
+	repo.Set("status", "connected")
+	if err := app.Save(repo); err != nil {
+		t.Fatalf("save repository: %v", err)
+	}
+	stack := core.NewRecord(stacks)
+	stack.Set("status", "error")
+	if err := app.Save(stack); err != nil {
+		t.Fatalf("save stack: %v", err)
+	}
+
+	out, err := CollectAll(context.Background(), app, &fakeDispatcher{})
+	if err != nil {
+		t.Fatalf("CollectAll: %v", err)
+	}
+	for _, want := range []string{
+		`wireops_repository_status{repository="infra",status="connected"} 1`,
+		`wireops_repository_fetch_failures_total{repository="infra"} 0`,
+		`wireops_stacks{status="error"} 1`,
+		`wireops_stacks{status="active"} 0`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+}

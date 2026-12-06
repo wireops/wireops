@@ -18,6 +18,17 @@ changes in a minor release.
 
 ### Added
 
+- The server's `/metrics` now reports repository fetch health and stack
+  status counts, so Prometheus can alert when a repository stops fetching or
+  stacks pile up in a state:
+  `wireops_repository_last_fetch_timestamp_seconds{repository}` (unix time of
+  the last successful fetch), `wireops_repository_fetch_failures_total{repository}`
+  (fetches that failed after every retry since the server started),
+  `wireops_repository_status{repository,status}` (1 for the current status, 0
+  for the others) and `wireops_stacks{status}` (stacks per status, 0 for an
+  empty status). Gauges are read from the database at scrape time, so they are
+  correct from the first scrape after a restart. Labels carry the repository
+  name only; two repositories with the same name get their ID appended.
 - MCP `list_job_runs` lists the runs of a scheduled job (by id or exact name),
   newest first and paged, with status, trigger, duration and commit but no
   output, so an agent can poll a run it started with `run_job` cheaply. The new
