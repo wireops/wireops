@@ -27,6 +27,7 @@ func TestRecoverOrphanState(t *testing.T) {
 	stacks := core.NewBaseCollection("stacks")
 	stacks.Fields.Add(&core.TextField{Name: "name", Required: true})
 	stacks.Fields.Add(&core.SelectField{Name: "status", Values: []string{"active", "syncing", "paused", "error", "pending"}})
+	addLastErrorFields(stacks)
 	if err := app.Save(stacks); err != nil {
 		t.Fatalf("failed to create stacks collection: %v", err)
 	}
@@ -117,6 +118,18 @@ func TestRecoverOrphanState(t *testing.T) {
 		}
 		if got := refreshed.GetString("status"); got != "error" {
 			t.Errorf("stack status = %q, want error", got)
+		}
+		if got := refreshed.GetString("last_error_reason"); got != reasonInterrupted {
+			t.Errorf("stack last_error_reason = %q, want %q", got, reasonInterrupted)
+		}
+		if got := refreshed.GetString("last_error_category"); got != "sync" {
+			t.Errorf("stack last_error_category = %q, want sync", got)
+		}
+		if got := refreshed.GetString("last_error_message"); got != interruptedSyncMessage {
+			t.Errorf("stack last_error_message = %q, want the interruption explanation", got)
+		}
+		if refreshed.GetString("last_error_at") == "" {
+			t.Error("stack last_error_at is empty")
 		}
 	}
 

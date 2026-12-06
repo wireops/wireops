@@ -270,7 +270,7 @@ func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger
 	}
 
 	if trigger == "cron" && !neverSynced && !repoChanged && containerSHA == remoteSHA {
-		if err := r.saveRecordStatus(stack, "stacks", prevStatus, "restore status after unchanged container skip"); err != nil {
+		if err := r.restoreStatusAfterSkip(stack, prevStatus, "restore status after unchanged container skip"); err != nil {
 			return err
 		}
 		return nil
@@ -437,7 +437,7 @@ func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger
 	// The compose checksum is the definitive signal, not the commit SHA.
 	if !neverSynced && renderRes.Checksum == prevChecksum && renderRes.Version == prevVersion {
 		log.Printf("[reconciler] %s skip: compose unchanged for stack %s (checksum=%s)", trigger, stackID, renderRes.Checksum)
-		if err := r.saveRecordStatus(stack, "stacks", prevStatus, "restore status after unchanged compose skip"); err != nil {
+		if err := r.restoreStatusAfterSkip(stack, prevStatus, "restore status after unchanged compose skip"); err != nil {
 			return err
 		}
 		if trigger != "cron" {
@@ -1621,7 +1621,7 @@ func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, st
 	fileChanged := newChecksum != currentChecksum
 
 	if trigger == "cron" && !neverSynced && !fileChanged {
-		if err := r.saveRecordStatus(stack, "stacks", prevStatus, "restore status after unchanged local stack skip"); err != nil {
+		if err := r.restoreStatusAfterSkip(stack, prevStatus, "restore status after unchanged local stack skip"); err != nil {
 			return err
 		}
 		return nil
@@ -1959,6 +1959,13 @@ func (r *Reconciler) cloneOrFetchWithRetry(ctx context.Context, repoID, gitURL, 
 		if attempt == maxAttempts || !isTransientGitError(err) {
 			break
 		}
+
+		// Retry on a fresh connection rather than whatever the failed attempt
+		// left in the pool. This cannot close an HTTP/2 connection that still
+		// has the cancelled request's stream reset pending — that one is not
+		// idle; the transport's ping health check (internal/git/httpclient.go)
+		// is what closes a connection that went silent.
+		gitpkg.CloseIdleHTTPConnections()
 
 		delay := time.Duration(attempt*attempt) * time.Second
 		log.Printf("[reconciler] transient git operation failure for repo %s on attempt %d/%d: %v; retrying in %s", repoID, attempt, maxAttempts, err, delay)
@@ -2310,6 +2317,42 @@ func effectivePrevStatus(stack *core.Record) string {
 	return status
 }
 
+// restoreStatusAfterSkip saves the status a reconcile restores when it finds
+// nothing to deploy. That is prevStatus, except for a stack that is in
+// "error" only because a server restart interrupted its last reconcile
+// (markStackInterrupted): once the revision it would deploy is the one it last
+// deployed successfully, nothing is wrong with it, so it returns to "active"
+// and the interruption is cleared. Restoring "error" there would keep it in
+// error until its compose next changed, since every later tick skips too.
+//
+// The checksum test matters because the renderer stores a new revision's
+// checksum before the deploy is dispatched: a restart mid-deploy leaves a
+// revision that renders as "unchanged" but never reached the worker, and
+// that stack stays in "error". Genuine errors are always restored as they are.
+//
+// Only the skips that have reached the worker call this; the offline-worker
+// skip keeps the error until the worker is back and can be checked.
+func (r *Reconciler) restoreStatusAfterSkip(stack *core.Record, prevStatus, op string) error {
+	status := prevStatus
+	if prevStatus == "error" && interruptedWithRevisionDeployed(stack) {
+		log.Printf("[reconciler] stack %s: last reconcile was interrupted by a server restart and its revision is deployed, returning to active", stack.Id)
+		status = "active"
+		r.clearLastError(stack)
+	}
+	return r.saveRecordStatus(stack, "stacks", status, op)
+}
+
+// interruptedWithRevisionDeployed reports whether stack's last error is a
+// boot interruption and its current revision is the one last deployed
+// successfully.
+func interruptedWithRevisionDeployed(stack *core.Record) bool {
+	if stack.GetString("last_error_reason") != reasonInterrupted {
+		return false
+	}
+	deployed := stack.GetString("deployed_checksum")
+	return deployed != "" && deployed == stack.GetString("checksum")
+}
+
 // shouldMarkPendingOnQueue reports whether a stack's status should be
 // overwritten to "pending" when its reconcile is queued for replay because
 // the worker is offline. "error" is left untouched: it's already meaningful,
@@ -2563,12 +2606,16 @@ func buildErrorOutput(output string, runErr error) string {
 }
 
 // last_error_reason values (pb_migrations/78_add_last_error_reason_to_stacks.go).
-// They say *why* a deploy failed, where last_error_category says *where*: all
-// three of these are category "deploy".
+// They say *why* a deploy failed, where last_error_category says *where*: the
+// first three are category "deploy"; "interrupted" (migration 80) is not a
+// failure at all.
 const (
 	reasonTimeout  = "timeout"
 	reasonDispatch = "dispatch"
 	reasonCompose  = "compose"
+	// reasonInterrupted is not a deploy failure: RecoverOrphanState sets it on
+	// a stack whose reconcile a server restart cut short (category "sync").
+	reasonInterrupted = "interrupted"
 )
 
 // deployFailureReason classifies a deploy dispatch for last_error_reason, so

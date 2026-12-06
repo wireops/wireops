@@ -316,8 +316,10 @@ export type StackLastErrorInfo = {
   category: 'sync' | 'deploy'
   // reason is last_error_reason: 'timeout' | 'dispatch' | 'compose', or ''
   // when the backend could not tell (every sync-phase failure, and any
-  // result from a worker older than the field). See
-  // pb_migrations/78_add_last_error_reason_to_stacks.go.
+  // result from a worker older than the field). 'interrupted' marks a
+  // reconcile a server restart cut short. See
+  // pb_migrations/78_add_last_error_reason_to_stacks.go and
+  // pb_migrations/80_add_interrupted_last_error_reason.go.
   reason: string
   message: string
   at: string

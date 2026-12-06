@@ -2,10 +2,29 @@ package sync
 
 import (
 	"log"
+	"time"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 )
+
+const interruptedSyncMessage = "Synchronization interrupted: server restarted during execution."
+
+// markStackInterrupted sets a stack that was mid-reconcile when the server
+// stopped to "error" with last_error_reason "interrupted". Nothing failed: the
+// reconcile simply never finished, so its outcome is unknown. The reason is
+// what lets restoreStatusAfterSkip return such a stack to "active" once a
+// reconcile finds nothing left to deploy, where a genuine error is restored
+// as it is. Category "sync" covers the whole reconcile, since boot cannot
+// tell which phase was running.
+func markStackInterrupted(stack *core.Record) {
+	stack.Set("status", "error")
+	stack.Set("last_error_category", "sync")
+	stack.Set("last_error_reason", reasonInterrupted)
+	stack.Set("last_error_message", interruptedSyncMessage)
+	stack.Set("last_error_at", time.Now().UTC().Format(time.RFC3339))
+	stack.Set("last_error_commit", "")
+}
 
 // RecoverOrphanState finds and updates any records stuck in transitional states
 // (e.g. running, syncing, pending) due to an abrupt server shutdown/restart.
@@ -19,7 +38,7 @@ func RecoverOrphanState(app core.App) error {
 	} else {
 		for _, rec := range syncLogs {
 			rec.Set("status", "error")
-			rec.Set("output", "Synchronization interrupted: server restarted during execution.")
+			rec.Set("output", interruptedSyncMessage)
 			rec.Set("duration_ms", 0)
 			if err := app.Save(rec); err != nil {
 				log.Printf("[boot] failed to update sync log %s: %v", rec.Id, err)
@@ -29,13 +48,14 @@ func RecoverOrphanState(app core.App) error {
 		}
 	}
 
-	// 2. Recover stuck stacks (status: "syncing" -> "error")
+	// 2. Recover stuck stacks (status: "syncing" -> "error", marked as
+	// interrupted so a later no-op reconcile can tell it from a real failure)
 	stacks, err := app.FindAllRecords("stacks", dbx.HashExp{"status": "syncing"})
 	if err != nil {
 		log.Printf("[boot] warning: failed to query syncing stacks: %v", err)
 	} else {
 		for _, rec := range stacks {
-			rec.Set("status", "error")
+			markStackInterrupted(rec)
 			if err := app.Save(rec); err != nil {
 				log.Printf("[boot] failed to update stack %s: %v", rec.Id, err)
 			} else {

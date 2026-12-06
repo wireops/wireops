@@ -153,7 +153,7 @@ All collections are defined via Go migrations in `pb_migrations/`.
 |---|---|
 | `repositories` | `name`, `git_url`, `branch`, `status`, `last_commit_sha`, `platform`, `sops_age_key`* (auto-generated), `sops_age_public_key` |
 | `repository_keys` | `repository`, `auth_type` (none/ssh_key/basic), `ssh_private_key`*, `git_password`* |
-| `stacks` | `name`, `repository`, `compose_path`, `auto_sync`, `status`, `worker`, `current_version`, `render_overrides` (JSON, per-service image/ports/networks/scale not committed to git), `last_error_category`/`last_error_reason`/`last_error_message`/`last_error_at`/`last_error_commit` (denormalized last failure — `category` is *where* (`sync` before dispatch, `deploy` after), `reason` is *why* (`timeout`/`dispatch`/`compose`, empty when unknown)) |
+| `stacks` | `name`, `repository`, `compose_path`, `auto_sync`, `status`, `worker`, `current_version`, `render_overrides` (JSON, per-service image/ports/networks/scale not committed to git), `last_error_category`/`last_error_reason`/`last_error_message`/`last_error_at`/`last_error_commit` (denormalized last failure — `category` is *where* (`sync` before dispatch, `deploy` after), `reason` is *why* (`timeout`/`dispatch`/`compose`, empty when unknown; `interrupted` = boot recovery found it `syncing` after a restart, cleared back to `active` once a reconcile finds its deployed revision unchanged)) |
 | `stack_env_vars` | `stack`, `key`, `value`*, `secret`, `secret_provider` (internal/vault/infisical) |
 | `global_env_vars` | `key`, `value`*, `secret`, `secret_provider` — reusable across stacks/jobs via binding tables |
 | `job_env_vars` | `job`, `key`, `value`*, `secret`, `secret_provider` |
