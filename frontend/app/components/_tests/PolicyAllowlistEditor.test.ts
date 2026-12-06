@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import { h } from 'vue'
+import { h, reactive } from 'vue'
 import PolicyAllowlistEditor from '../PolicyAllowlistEditor.vue'
 
 const stubs = {
@@ -55,14 +55,16 @@ const props = {
 
 function mountEditor(modelValue: string[]) {
   return mount(PolicyAllowlistEditor, {
-    props: { ...props, modelValue },
+    // Match the reactive v-model supplied by the policy form's parent.
+    props: { ...props, modelValue: reactive(modelValue) },
     global: { stubs },
   })
 }
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
-
 describe('PolicyAllowlistEditor', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
   it('removes a blank newly added entry on blur without emitting save', async () => {
     const wrapper = mountEditor([])
 
@@ -74,7 +76,7 @@ describe('PolicyAllowlistEditor', () => {
     expect(input.attributes('readonly')).toBeUndefined()
 
     await input.trigger('blur')
-    await wait(160)
+    await vi.runOnlyPendingTimersAsync()
 
     expect(wrapper.findAll('input')).toHaveLength(0)
     expect(wrapper.emitted('save')).toBeUndefined()
@@ -93,7 +95,7 @@ describe('PolicyAllowlistEditor', () => {
     // activeEditIndex resets synchronously, before the restore timeout fires.
     expect(wrapper.get('input').attributes('readonly')).toBeDefined()
 
-    await wait(160)
+    await vi.runOnlyPendingTimersAsync()
 
     expect(wrapper.get('input').element.value).toBe('NET_ADMIN')
     expect(wrapper.emitted('save')).toBeUndefined()
@@ -106,7 +108,7 @@ describe('PolicyAllowlistEditor', () => {
     await input.trigger('focus')
     await input.setValue('SYS_ADMIN')
     await input.trigger('blur')
-    await wait(160)
+    await vi.runOnlyPendingTimersAsync()
 
     expect(wrapper.get('input').element.value).toBe('SYS_ADMIN')
     expect(wrapper.emitted('save')).toHaveLength(1)
