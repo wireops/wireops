@@ -177,6 +177,22 @@ changes in a minor release.
 
 ### Fixed
 
+- Git fetches over HTTPS no longer stay stuck on a dead connection until the
+  server restarts. go-git used `http.DefaultTransport`, whose HTTP/2
+  connections have no health check: a connection that died silently stayed in
+  the pool, and every later fetch was multiplexed onto it and failed with
+  `context deadline exceeded`. Git now has its own transport that pings an
+  HTTP/2 connection after 30s without traffic and closes it when the ping goes
+  unanswered for 15s, so the next fetch dials a new one; a retry after a
+  transient failure also drops idle connections first.
+- A stack left `syncing` by a server restart no longer stays in `error` for
+  good. The boot recovery now records it with `last_error_reason:
+  "interrupted"` (a new value; migration 80), and the next reconcile that
+  finds the stack's deployed revision unchanged returns it to `active` and
+  clears the error. Real failures keep their status as before, and so does a
+  stack whose restart came after the new revision was rendered but before it
+  was deployed. Stacks recovered by an earlier version carry no reason and
+  still need a redeploy to clear.
 - MCP `list_jobs` failed on every call with `json: cannot unmarshal object into
   Go value of type []interface {}` since the jobs route became paged. It now
   decodes the paged response and passes `name_contains`, `status`, `limit` and
