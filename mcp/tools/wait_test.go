@@ -168,11 +168,11 @@ func (ws *waitServer) wasTriggered() bool {
 	return ws.triggered
 }
 
-func TestDeployStackWaitReportsTheOutcome(t *testing.T) {
+func TestForceRedeployStackWaitReportsTheOutcome(t *testing.T) {
 	ws := newWaitServer(t)
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{StackID: "stack0000000001", Wait: true})
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{StackID: "stack0000000001", Wait: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -203,18 +203,18 @@ func TestDeployStackWaitReportsTheOutcome(t *testing.T) {
 	if ws.historyPara != "false" {
 		t.Errorf("expected history=false on the watch, got %q", ws.historyPara)
 	}
-	if ws.triggerPath != "/api/custom/stacks/stack0000000001/sync" {
+	if ws.triggerPath != "/api/custom/stacks/stack0000000001/force-redeploy" {
 		t.Errorf("unexpected trigger path %q", ws.triggerPath)
 	}
 }
 
-func TestDeployStackWaitSubscribesBeforeTriggering(t *testing.T) {
+func TestForceRedeployStackWaitSubscribesBeforeTriggering(t *testing.T) {
 	ws := newWaitServer(t)
 	// The fake stream withholds every frame until the trigger arrives, so a
 	// completed wait proves the subscription was already open — the trigger
 	// routes are fire-and-forget and a frame published in the gap is gone.
-	handler := deployStack(client.New(ws.URL))
-	if _, _, err := handler(ctxWithKey(), nil, models.DeployStackInput{StackID: "stack0000000001", Wait: true}); err != nil {
+	handler := forceRedeployStack(client.New(ws.URL))
+	if _, _, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{StackID: "stack0000000001", Wait: true}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	ws.mu.Lock()
@@ -224,7 +224,7 @@ func TestDeployStackWaitSubscribesBeforeTriggering(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitOnFailureNamesTheNextStep(t *testing.T) {
+func TestForceRedeployStackWaitOnFailureNamesTheNextStep(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	// "error", not "failed": these are the values the sync_logs status field
@@ -234,8 +234,8 @@ func TestDeployStackWaitOnFailureNamesTheNextStep(t *testing.T) {
 	ws.stackStatus = "error"
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{StackID: "stack0000000001", Wait: true})
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{StackID: "stack0000000001", Wait: true})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -248,7 +248,7 @@ func TestDeployStackWaitOnFailureNamesTheNextStep(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitRecognizesEveryTerminalStatus(t *testing.T) {
+func TestForceRedeployStackWaitRecognizesEveryTerminalStatus(t *testing.T) {
 	// A status the waiter does not recognize as terminal means it waits out
 	// its whole timeout and reports timed_out for a reconcile that actually
 	// finished. "noop" is the one that matters most: it is what a sync whose
@@ -261,8 +261,8 @@ func TestDeployStackWaitRecognizesEveryTerminalStatus(t *testing.T) {
 			ws.statuses = []string{"running", status}
 			ws.mu.Unlock()
 
-			handler := deployStack(client.New(ws.URL))
-			_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+			handler := forceRedeployStack(client.New(ws.URL))
+			_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 				StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 			})
 			if err != nil {
@@ -284,7 +284,7 @@ func TestDeployStackWaitRecognizesEveryTerminalStatus(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitKeepsWaitingThroughNonTerminalStatuses(t *testing.T) {
+func TestForceRedeployStackWaitKeepsWaitingThroughNonTerminalStatuses(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	// queued = the worker was offline and the reconcile resumes on reconnect;
@@ -293,8 +293,8 @@ func TestDeployStackWaitKeepsWaitingThroughNonTerminalStatuses(t *testing.T) {
 	ws.statuses = []string{"queued", "waiting_jobs", "running", "success"}
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 	})
 	if err != nil {
@@ -306,7 +306,7 @@ func TestDeployStackWaitKeepsWaitingThroughNonTerminalStatuses(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitTimesOut(t *testing.T) {
+func TestForceRedeployStackWaitTimesOut(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	ws.hang = true
@@ -315,8 +315,8 @@ func TestDeployStackWaitTimesOut(t *testing.T) {
 	ws.logStatus = "running"
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 1,
 	})
 	if err != nil {
@@ -339,11 +339,11 @@ func TestDeployStackWaitTimesOut(t *testing.T) {
 	}
 }
 
-func TestDeployStackWithoutWaitDoesNotStream(t *testing.T) {
+func TestForceRedeployStackWithoutWaitDoesNotStream(t *testing.T) {
 	ws := newWaitServer(t)
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{StackID: "stack0000000001"})
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{StackID: "stack0000000001"})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestClampWaitTimeout(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitStreamEndingEarlyIsNotAFailure(t *testing.T) {
+func TestForceRedeployStackWaitStreamEndingEarlyIsNotAFailure(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	// The stream closes cleanly after a non-terminal frame — a server restart
@@ -384,8 +384,8 @@ func TestDeployStackWaitStreamEndingEarlyIsNotAFailure(t *testing.T) {
 	ws.logStatus = "running"
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 	})
 	if err != nil {
@@ -405,7 +405,7 @@ func TestDeployStackWaitStreamEndingEarlyIsNotAFailure(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitFlagsAnAlreadyRunningReconcile(t *testing.T) {
+func TestForceRedeployStackWaitFlagsAnAlreadyRunningReconcile(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	// The terminal frame carries the row that already existed when the
@@ -416,8 +416,8 @@ func TestDeployStackWaitFlagsAnAlreadyRunningReconcile(t *testing.T) {
 	ws.frameLogID = ws.priorLogID
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 	})
 	if err != nil {
@@ -433,7 +433,7 @@ func TestDeployStackWaitFlagsAnAlreadyRunningReconcile(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitIgnoresThePreviousReconcilesRow(t *testing.T) {
+func TestForceRedeployStackWaitIgnoresThePreviousReconcilesRow(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	// No frames at all, and the newest row is the one from before the
@@ -444,8 +444,8 @@ func TestDeployStackWaitIgnoresThePreviousReconcilesRow(t *testing.T) {
 	ws.frameLogID = ws.priorLogID
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 	})
 	if err != nil {
@@ -463,7 +463,7 @@ func TestDeployStackWaitIgnoresThePreviousReconcilesRow(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitReturnsPromptlyWhenTheStreamEndsAtOpen(t *testing.T) {
+func TestForceRedeployStackWaitReturnsPromptlyWhenTheStreamEndsAtOpen(t *testing.T) {
 	// The stream opens and ends before the waiter looks at it, which is the
 	// window where the "subscription is live" and "stream finished" signals
 	// can both be ready and the select picks one at random. Whichever wins,
@@ -482,9 +482,9 @@ func TestDeployStackWaitReturnsPromptlyWhenTheStreamEndsAtOpen(t *testing.T) {
 		ws.logStatus = "running"
 		ws.mu.Unlock()
 
-		handler := deployStack(client.New(ws.URL))
+		handler := forceRedeployStack(client.New(ws.URL))
 		start := time.Now()
-		_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+		_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 			StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 		})
 		elapsed := time.Since(start)
@@ -508,15 +508,15 @@ func TestDeployStackWaitReturnsPromptlyWhenTheStreamEndsAtOpen(t *testing.T) {
 	}
 }
 
-func TestDeployStackWaitAfterAStreamReadErrorSaysNotToRetry(t *testing.T) {
+func TestForceRedeployStackWaitAfterAStreamReadErrorSaysNotToRetry(t *testing.T) {
 	ws := newWaitServer(t)
 	ws.mu.Lock()
 	ws.streamError = true
 	ws.logStatus = "running"
 	ws.mu.Unlock()
 
-	handler := deployStack(client.New(ws.URL))
-	_, out, err := handler(ctxWithKey(), nil, models.DeployStackInput{
+	handler := forceRedeployStack(client.New(ws.URL))
+	_, out, err := handler(ctxWithKey(), nil, models.ForceRedeployStackInput{
 		StackID: "stack0000000001", Wait: true, TimeoutSeconds: 5,
 	})
 	// The trigger already landed, so this is not a failed call: returning an

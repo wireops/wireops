@@ -27,6 +27,9 @@ const CapabilityContainerLogsFilterV1 = "container_logs_filter_v1"
 // CapabilityImageDigestV1 enables local image inspection during deploy post-checks.
 const CapabilityImageDigestV1 = "image_digest_v1"
 
+// FeatureDeployOperationsV1 advertises the REST operation and commit precondition.
+const FeatureDeployOperationsV1 = "deploy_operations_v1"
+
 // MessageType identifies the type of a WebSocket message.
 type MessageType string
 
