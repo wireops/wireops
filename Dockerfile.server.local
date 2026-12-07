@@ -23,7 +23,7 @@ COPY --from=frontend-builder /app/frontend/.output/public ./pb_public
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o wireops .
 
 # Stage 4: Runtime
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 appgroup \
     && adduser -u 1000 -G appgroup -s /bin/sh -D appuser

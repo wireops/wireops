@@ -26,7 +26,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     -ldflags="-s -w -X github.com/wireops/wireops/internal/buildinfo.Version=${VERSION} -X github.com/wireops/wireops/internal/buildinfo.Commit=${COMMIT} -X github.com/wireops/wireops/internal/buildinfo.BuildDate=${BUILD_DATE}" \
     -o /out/wireops-mcp ./mcp/main.go
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates tzdata \
     && addgroup -g 1000 appgroup \
     && adduser -u 1000 -G appgroup -s /bin/sh -D appuser
