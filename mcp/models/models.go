@@ -248,8 +248,16 @@ type ScaffoldStackInput struct {
 type DeployStackInput struct {
 	StackID        string `json:"stack_id,omitempty" jsonschema:"The wireops stack id or exact name. Alias: stack."`
 	Stack          string `json:"stack,omitempty" jsonschema:"Alias for stack_id. May be supplied together only with the same value."`
-	Wait           bool   `json:"wait,omitempty" jsonschema:"Block until the reconcile finishes and return its outcome (final sync status, stack status, deploy log) instead of returning as soon as it is queued. Optional."`
+	Wait           bool   `json:"wait,omitempty" jsonschema:"Wait for this operation to finish. A wait timeout returns the operation ID so observation can be resumed."`
+	ExpectedCommit string `json:"expected_commit,omitempty" jsonschema:"Optional full 40-character Git SHA. Abort this operation with commit_mismatch if the fetched branch HEAD differs."`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"How long to wait when wait is true. Optional — defaults to 120, capped at 600."`
+}
+
+// GetDeployOperationInput is the input for the get_deploy_operation tool.
+type GetDeployOperationInput struct {
+	OperationID string `json:"operation_id" jsonschema:"The operation_id returned by deploy_stack."`
+	KnownStatus string `json:"known_status,omitempty" jsonschema:"Last observed operation state. With wait_seconds, return once this state changes or becomes terminal."`
+	WaitSeconds int    `json:"wait_seconds,omitempty" jsonschema:"Optional wait duration, capped at 30 seconds. Without known_status, wait for a terminal state; omit or set to zero for an immediate read."`
 }
 
 // ResyncStackDefinitionInput is the input for resync_stack_definition. It

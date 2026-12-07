@@ -24,12 +24,13 @@ type RetentionCounts struct {
 }
 
 type StackRetentionResult struct {
-	ID        string          `json:"stack_id"`
-	Name      string          `json:"stack_name"`
-	Busy      bool            `json:"busy"`
-	Failed    bool            `json:"failed"`
-	Logs      RetentionCounts `json:"logs"`
-	Revisions RetentionCounts `json:"revisions"`
+	ID         string          `json:"stack_id"`
+	Name       string          `json:"stack_name"`
+	Busy       bool            `json:"busy"`
+	Failed     bool            `json:"failed"`
+	Logs       RetentionCounts `json:"logs"`
+	Revisions  RetentionCounts `json:"revisions"`
+	Operations RetentionCounts `json:"deploy_operations"`
 }
 
 type RetentionReport struct {
@@ -51,12 +52,14 @@ func (s *Scheduler) RunStackRetention() {
 		if err != nil {
 			return err
 		}
-		var logs, revisions, removedLogs, removedRevisions, busy, failures int
+		var logs, revisions, operations, removedLogs, removedRevisions, removedOperations, busy, failures int
 		for _, stack := range report.Stacks {
 			logs += stack.Logs.Candidates
 			revisions += stack.Revisions.Candidates
+			operations += stack.Operations.Candidates
 			removedLogs += stack.Logs.Removed
 			removedRevisions += stack.Revisions.Removed
+			removedOperations += stack.Operations.Removed
 			if stack.Busy {
 				busy++
 			}
@@ -64,8 +67,8 @@ func (s *Scheduler) RunStackRetention() {
 				failures++
 			}
 		}
-		log.Printf("[retention] logs mode=%s eligible=%d removed=%d revisions mode=%s eligible=%d removed=%d busy_stacks=%d failed_stacks=%d",
-			policy.LogMode, logs, removedLogs, policy.RevisionMode, revisions, removedRevisions, busy, failures)
+		log.Printf("[retention] logs mode=%s eligible=%d removed=%d revisions mode=%s eligible=%d removed=%d operations eligible=%d removed=%d busy_stacks=%d failed_stacks=%d",
+			policy.LogMode, logs, removedLogs, policy.RevisionMode, revisions, removedRevisions, operations, removedOperations, busy, failures)
 		return nil
 	})
 }
@@ -105,14 +108,16 @@ func (r *Reconciler) retainStack(ctx context.Context, initial *core.Record, now 
 		return result
 	}
 
-	var logErr, revisionErr error
+	var logErr, revisionErr, operationErr error
 	if previewOnly || policy.LogMode != config.RetentionOff {
-		result.Logs, logErr = retainSyncLogs(ctx, r.app, stack.Id, now, policy, !previewOnly && policy.LogMode == config.RetentionApply)
+		apply := !previewOnly && policy.LogMode == config.RetentionApply
+		result.Logs, logErr = retainSyncLogs(ctx, r.app, stack.Id, now, policy, apply)
+		result.Operations, operationErr = retainDeployOperations(ctx, r.app, stack.Id, now, policy, apply)
 	}
 	if previewOnly || policy.RevisionMode != config.RetentionOff {
 		result.Revisions, revisionErr = r.retainRevisions(ctx, stack, now, policy, !previewOnly && policy.RevisionMode == config.RetentionApply)
 	}
-	if err := errors.Join(logErr, revisionErr); err != nil {
+	if err := errors.Join(logErr, revisionErr, operationErr); err != nil {
 		log.Printf("[retention] stack=%s: %v", stack.Id, err)
 		result.Failed = true
 	}

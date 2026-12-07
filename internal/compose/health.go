@@ -118,3 +118,44 @@ func IsRestartLooping(status ServiceStatus) bool {
 	startedAt, err := time.Parse(time.RFC3339Nano, status.StartedAt)
 	return err != nil || time.Since(startedAt) < restartLoopWindow
 }
+
+// StackHealth summarizes the Docker observations for the expected services.
+type StackHealth struct {
+	State                                 string
+	Healthy, Unhealthy, Missing, Starting int
+}
+
+func EvaluateStackHealth(expected []ExpectedService, statuses []ServiceStatus) StackHealth {
+	byService := make(map[string][]ServiceStatus, len(statuses))
+	for _, status := range statuses {
+		byService[status.ServiceName] = append(byService[status.ServiceName], status)
+	}
+	var healthy, unhealthy, starting, missing int
+	for _, service := range expected {
+		instances := byService[service.Name]
+		state := ClassifyServiceInstances(instances, service.IsInit, true)
+		if !service.IsInit && state == ServiceHealthy && len(instances) < service.Replicas {
+			state = ServiceMissing
+		}
+		switch state {
+		case ServiceHealthy:
+			healthy++
+		case ServiceStarting:
+			starting++
+		case ServiceMissing:
+			missing++
+		default:
+			unhealthy++
+		}
+	}
+	state := "healthy"
+	switch {
+	case unhealthy+missing > 0 && healthy > 0:
+		state = "degraded"
+	case unhealthy+missing > 0:
+		state = "unhealthy"
+	case starting > 0:
+		state = "starting"
+	}
+	return StackHealth{State: state, Healthy: healthy, Unhealthy: unhealthy, Missing: missing, Starting: starting}
+}

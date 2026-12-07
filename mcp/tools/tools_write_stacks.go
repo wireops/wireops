@@ -23,13 +23,18 @@ func registerStackReadTools(server *mcp.Server, c *client.Client) {
 		Description: "List docker-compose projects already running on the connected workers that are not managed by wireops yet, as candidates for import_stack. Read-only.",
 		Annotations: readOnly(),
 	}, discoverImportableStacks(c))
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        "get_deploy_operation",
+		Description: "Read the operation returned by deploy_stack by ID. Reports its state, Git commits, deployed revision, linked sync log, and any timestamped Docker health and image digest observations. Optional wait_seconds with known_status waits for a state change. A timeout ends observation; call this read tool again with the same ID.",
+		Annotations: readOnly(),
+	}, getDeployOperation(c))
 }
 
 func registerStackWriteTools(server *mcp.Server, c *client.Client) {
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "deploy_stack",
-		Description: "Trigger a git sync + deploy of a wireops stack right now, instead of waiting for the next poll. This is the normal \"apply what's in git\" action: it fetches the tracked branch, re-renders the compose file and, if the rendered output changed, dispatches a deploy to the stack's worker. Requires the stack's worker to be online. Set wait true to block until the reconcile finishes and get its outcome (final sync status, stack status and deploy log) in one call; left false it returns as soon as the reconcile is queued and you poll get_stack_status / get_sync_logs yourself.",
-		Annotations: additive(true),
+		Description: "Sync a WireOps stack and return its operation_id. Set expected_commit to a full Git SHA to apply only that checkout. Set wait true to follow this operation; otherwise call get_deploy_operation by ID. busy means another reconcile holds the stack, noop means this operation made no deployment, and commit_mismatch means the Git checkout failed the precondition. Check the observed and deployed commits and Docker evidence separately.",
+		Annotations: additive(false),
 	}, deployStack(c))
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -115,35 +120,6 @@ func registerStackWriteTools(server *mcp.Server, c *client.Client) {
 		Description: "Adopt a compose project that already exists on a worker's host into wireops, by absolute path to its compose file on that host (see discover_importable_stacks). The stack is created unmanaged by git — migrate_stack moves it into a repository afterwards. recreate_volumes DESTROYS the existing volume data instead of adopting it; leave it false to keep the running data.",
 		Annotations: additive(false),
 	}, importStack(c))
-}
-
-func deployStack(c *client.Client) mcp.ToolHandlerFor[models.DeployStackInput, any] {
-	return func(ctx context.Context, _ *mcp.CallToolRequest, in models.DeployStackInput) (*mcp.CallToolResult, any, error) {
-		apiKey, err := apiKeyFrom(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		stackID, err := resolveStackInput(ctx, c, apiKey, in.StackID, in.Stack)
-		if err != nil {
-			return nil, nil, err
-		}
-		path := "/api/custom/stacks/" + url.PathEscape(stackID) + "/sync"
-		trigger := func(triggerCtx context.Context) error {
-			return c.Post(triggerCtx, apiKey, path, nil, struct{}{}, nil)
-		}
-		if in.Wait {
-			out, err := awaitReconcile(ctx, c, apiKey, stackID, clampWaitTimeout(in.TimeoutSeconds), trigger)
-			if err != nil {
-				return nil, nil, err
-			}
-			return nil, out, nil
-		}
-		var out any
-		if err := c.Post(ctx, apiKey, path, nil, struct{}{}, &out); err != nil {
-			return nil, nil, err
-		}
-		return nil, out, nil
-	}
 }
 
 func resyncStackDefinition(c *client.Client) mcp.ToolHandlerFor[models.ResyncStackDefinitionInput, any] {

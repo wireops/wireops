@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,9 +33,12 @@ var postCheckInterval = 3 * time.Second
 // word. A caller reached from a *failed* deploy has no such word to fall back
 // on and must check this before believing Status (see convergeAfterTimeout).
 type postCheckResult struct {
-	Status  string
-	Detail  string
-	Skipped bool
+	Status       string
+	Detail       string
+	Skipped      bool
+	ObservedAt   time.Time
+	ImageDigests *protocol.ImageDigestObservation
+	HealthState  string
 }
 
 // postDeployCheck queries the worker for live container status after a
@@ -43,12 +47,33 @@ type postCheckResult struct {
 // (and their healthchecks) may still be starting right after `up -d`
 // returns. A failure to query status at all does not fail the deploy —
 // the compose command itself already succeeded — it only skips the check.
-func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, workDir string, composeContent []byte) postCheckResult {
+func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, workDir string, composeContent []byte, observeImages bool) (check postCheckResult) {
 	expected, err := compose.ExpectedServiceNames(composeContent)
 	if err != nil || len(expected) == 0 {
 		log.Printf("[reconciler] post-check: could not determine expected services for stack %s, skipping: %v", stackID, err)
 		return postCheckResult{Status: "active", Skipped: true, Detail: "post-check skipped: could not parse expected services from compose"}
 	}
+	var healthServices []compose.ExpectedService
+	var requestedServices []string
+	var imageDigests *protocol.ImageDigestObservation
+	if observeImages {
+		worker, err := r.app.FindRecordById("workers", workerID)
+		supportsImageDigests := err == nil && workerHasCapability(worker, protocol.CapabilityImageDigestV1)
+		if !supportsImageDigests {
+			imageDigests = &protocol.ImageDigestObservation{State: "unavailable", Reason: "Worker does not advertise image_digest_v1."}
+		} else {
+			imageDigests = &protocol.ImageDigestObservation{State: "unavailable", Reason: "Worker returned no image digest observation."}
+		}
+		healthServices, _ = compose.ExpectedServices(composeContent)
+		if supportsImageDigests {
+			for _, service := range healthServices {
+				requestedServices = append(requestedServices, service.Name)
+			}
+			slices.Sort(requestedServices)
+		}
+		defer func() { check.ImageDigests = imageDigests }()
+	}
+
 	// Best-effort: if the compose file can't be parsed for init labels, treat
 	// no service as an init container rather than failing the whole check.
 	initSet, _ := compose.InitServiceNames(composeContent)
@@ -65,29 +90,39 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		projectName = compose.ProjectName(workDir)
 	}
 
-	var statuses []compose.ServiceStatus
 	var queryErr error
-	gotStatus := false
+	var observed postCheckResult
 
 	for attempt := 1; attempt <= postCheckAttempts; attempt++ {
 		result, dispatchErr := r.dispatcher.Dispatch(ctx, workerID, protocol.GetStatusCommand{
-			CommandID:   fmt.Sprintf("post-check-%s-%d", stackID, attempt),
-			StackID:     stackID,
-			ProjectName: projectName,
+			CommandID:           fmt.Sprintf("post-check-%s-%d", stackID, attempt),
+			StackID:             stackID,
+			ProjectName:         projectName,
+			ImageDigestServices: requestedServices,
 		})
+		if len(requestedServices) > 0 && dispatchErr == nil && result.ImageDigests != nil {
+			imageDigests = result.ImageDigests
+			requestedServices = nil
+		}
 		switch {
 		case dispatchErr != nil:
 			queryErr = dispatchErr
 		case result.Error != "":
 			queryErr = fmt.Errorf("%s", result.Error)
 		default:
+			var statuses []compose.ServiceStatus
 			if err := json.Unmarshal([]byte(result.Output), &statuses); err != nil {
 				queryErr = fmt.Errorf("failed to parse status response: %w", err)
 			} else {
 				queryErr = nil
-				gotStatus = true
-				if evaluatePostCheck(expected, initSet, statuses).Status == "active" {
-					return postCheckResult{Status: "active", Detail: fmt.Sprintf("post-check passed: %d/%d services running", len(expected), len(expected))}
+				observedAt := time.Now().UTC()
+				observed = evaluatePostCheck(expected, initSet, statuses)
+				observed.ObservedAt = observedAt
+				if len(healthServices) > 0 {
+					observed.HealthState = compose.EvaluateStackHealth(healthServices, statuses).State
+				}
+				if observed.Status == "active" {
+					return observed
 				}
 			}
 		}
@@ -101,12 +136,12 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		}
 	}
 
-	if !gotStatus {
+	if observed.ObservedAt.IsZero() {
 		log.Printf("[reconciler] post-check: failed to query status for stack %s after %d attempts: %v", stackID, postCheckAttempts, queryErr)
 		return postCheckResult{Status: "active", Skipped: true, Detail: "post-check skipped: could not query worker status: " + queryErr.Error()}
 	}
 
-	return evaluatePostCheck(expected, initSet, statuses)
+	return observed
 }
 
 // evaluatePostCheck classifies each expected service as healthy, missing

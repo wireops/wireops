@@ -155,46 +155,16 @@ func (rr routeRegistrar) stackHealth(ctx context.Context, stack *core.Record) ma
 	if err := json.Unmarshal([]byte(res.Output), &statuses); err != nil {
 		return healthUnknown("worker returned invalid service status")
 	}
-	byService := make(map[string][]compose.ServiceStatus, len(statuses))
-	for _, status := range statuses {
-		byService[status.ServiceName] = append(byService[status.ServiceName], status)
-	}
-	var healthy, unhealthy, starting, missing int
-	for _, service := range expected {
-		instances := byService[service.Name]
-		state := compose.ClassifyServiceInstances(instances, service.IsInit, true)
-		if !service.IsInit && state == compose.ServiceHealthy && len(instances) < service.Replicas {
-			state = compose.ServiceMissing
-		}
-		switch state {
-		case compose.ServiceHealthy:
-			healthy++
-		case compose.ServiceStarting:
-			starting++
-		case compose.ServiceMissing:
-			missing++
-		default:
-			unhealthy++
-		}
-	}
-	state := "healthy"
-	switch {
-	case unhealthy+missing > 0 && healthy > 0:
-		state = "degraded"
-	case unhealthy+missing > 0:
-		state = "unhealthy"
-	case starting > 0:
-		state = "starting"
-	}
+	health := compose.EvaluateStackHealth(expected, statuses)
 	return map[string]any{
-		"state":              state,
+		"state":              health.State,
 		"observed_at":        time.Now().UTC().Format(time.RFC3339),
 		"services":           serviceStatusResponse(statuses),
 		"expected_services":  len(expected),
-		"healthy_services":   healthy,
-		"unhealthy_services": unhealthy,
-		"missing_services":   missing,
-		"starting_services":  starting,
+		"healthy_services":   health.Healthy,
+		"unhealthy_services": health.Unhealthy,
+		"missing_services":   health.Missing,
+		"starting_services":  health.Starting,
 	}
 }
 

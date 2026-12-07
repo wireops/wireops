@@ -88,7 +88,7 @@ func (r *Reconciler) replayPendingReconcile(ctx context.Context, stackID, worker
 		return nil
 	}
 
-	reconcileErr := r.reconcileStackLocked(ctx, stackID, trigger, queueTotal)
+	reconcileErr := r.reconcileStackLocked(ctx, stackID, trigger, queueTotal, nil)
 	if errors.Is(reconcileErr, errReconcileDeferred) || ctx.Err() != nil || !r.dispatcher.IsConnected(workerID) {
 		// Keep the intent on shutdown or another disconnect. A later
 		// reconcile can retry safely using the regular checksum gate.

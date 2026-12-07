@@ -8,6 +8,7 @@ import (
 
 	"github.com/wireops/wireops/internal/buildinfo"
 	"github.com/wireops/wireops/internal/config"
+	"github.com/wireops/wireops/internal/protocol"
 	"github.com/wireops/wireops/internal/rbac"
 )
 
@@ -68,6 +69,7 @@ func RegisterMeRoutes(r *router.Router[*core.RequestEvent], app core.App) {
 			"capabilities":        capNames,
 			"is_superuser":        e.Auth.IsSuperuser(),
 			"version":             buildinfo.Version,
+			"features":            []string{protocol.FeatureDeployOperationsV1},
 			"commit":              buildinfo.Commit,
 			"build_date":          buildinfo.BuildDate,
 			"scan_period_seconds": int(config.GetScanPeriod().Seconds()),

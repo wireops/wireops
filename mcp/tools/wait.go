@@ -89,11 +89,10 @@ func clampWaitTimeout(seconds int) time.Duration {
 	if seconds <= 0 {
 		return waitDefaultTimeout
 	}
-	timeout := time.Duration(seconds) * time.Second
-	if timeout > waitMaxTimeout {
+	if seconds >= int(waitMaxTimeout/time.Second) {
 		return waitMaxTimeout
 	}
-	return timeout
+	return time.Duration(seconds) * time.Second
 }
 
 // awaitReconcile watches a stack's deploy stream until the reconcile trigger

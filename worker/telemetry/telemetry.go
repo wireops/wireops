@@ -38,6 +38,7 @@ func InitWorkerInfo(heavyConcurrency int) {
 			protocol.CapabilityExecOneShotV1,
 			protocol.CapabilityResourceInventoryV1,
 			protocol.CapabilityContainerLogsFilterV1,
+			protocol.CapabilityImageDigestV1,
 		},
 		HeavyConcurrency: heavyConcurrency,
 	}

@@ -33,6 +33,19 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 	if err := app.Save(revisions); err != nil {
 		t.Fatal(err)
 	}
+	operations := core.NewBaseCollection(DeployOperationsCollection)
+	operations.Fields.Add(
+		&core.RelationField{Name: "stack", CollectionId: stack.Collection().Id, MaxSelect: 1},
+		&core.TextField{Name: "state"},
+		&core.DateField{Name: "queued_at"},
+		&core.DateField{Name: "finished_at"},
+		&core.TextField{Name: "error"},
+		&core.JSONField{Name: "health"},
+		&core.JSONField{Name: "image_digests"},
+	)
+	if err := app.Save(operations); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	policy := config.StackRetention{
 		LogMode: config.RetentionApply, SuccessDays: 30, FailureDays: 90, QueueDays: 7, KeepCompletedLogs: 1,
@@ -111,9 +124,28 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	makeOperation := func(state string, days int) string {
+		t.Helper()
+		record := core.NewRecord(operations)
+		record.Set("stack", stack.Id)
+		record.Set("state", state)
+		record.Set("queued_at", now.AddDate(0, 0, -days))
+		if state != "running" {
+			record.Set("finished_at", now.AddDate(0, 0, -days))
+		}
+		if err := app.Save(record); err != nil {
+			t.Fatal(err)
+		}
+		return record.Id
+	}
+	oldOp := makeOperation("success", 60)
+	newOp := makeOperation("noop", 1)
+	runningOp := makeOperation("running", 120)
+
 	preview := r.retainStack(t.Context(), stack, now, policy, true)
 	if preview.Failed || preview.Logs.Candidates != 4+extraLogs || preview.Logs.Removed != 0 ||
-		preview.Revisions.Candidates != 1 || preview.Revisions.Removed != 0 {
+		preview.Revisions.Candidates != 1 || preview.Revisions.Removed != 0 ||
+		preview.Operations.Candidates != 1 || preview.Operations.Removed != 0 {
 		t.Fatalf("unexpected preview: %+v", preview)
 	}
 	release, ok := r.TryLockStack(stack.Id)
@@ -128,6 +160,14 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 	res := r.retainStack(t.Context(), stack, now, policy, false)
 	if res.Failed || res.Logs.Removed != 4+extraLogs || res.Revisions.Removed != 1 {
 		t.Fatalf("unexpected cleanup: %+v", res)
+	}
+	if _, err := app.FindRecordById(DeployOperationsCollection, oldOp); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expired operation still exists: %v", err)
+	}
+	for _, id := range []string{newOp, runningOp} {
+		if _, err := app.FindRecordById(DeployOperationsCollection, id); err != nil {
+			t.Fatalf("recent or active operation was removed: %v", err)
+		}
 	}
 	for _, id := range []string{olderSuccess, olderError, legacyQueue, resumedQueue} {
 		if _, err := app.FindRecordById("sync_logs", id); !errors.Is(err, sql.ErrNoRows) {

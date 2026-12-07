@@ -109,7 +109,7 @@ func TestRegisterMarksReadToolsReadOnly(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 
-	for _, name := range []string{"list_stacks", "get_stack_status", "get_container_logs", "scaffold_stack", "lint_compose"} {
+	for _, name := range []string{"list_stacks", "get_stack_status", "get_deploy_operation", "get_container_logs", "scaffold_stack", "lint_compose"} {
 		tool, ok := byName[name]
 		if !ok {
 			t.Fatalf("expected tool %q to be registered", name)
@@ -148,6 +148,17 @@ func TestRegisterAdvertisesObservationAndAliasInputs(t *testing.T) {
 			t.Errorf("%s does not advertise stack alias", name)
 		}
 	}
+	deploy := schemaProperties(t, byName["deploy_stack"])
+	if _, ok := deploy["expected_commit"]; !ok {
+		t.Error("deploy_stack does not advertise expected_commit")
+	}
+	operation := schemaProperties(t, byName["get_deploy_operation"])
+	for _, property := range []string{"operation_id", "known_status", "wait_seconds"} {
+		if _, ok := operation[property]; !ok {
+			t.Errorf("get_deploy_operation does not advertise %q", property)
+		}
+	}
+
 	logs := schemaProperties(t, byName["get_container_logs"])
 	for _, property := range []string{"container_name", "lines", "search", "since", "until"} {
 		if _, ok := logs[property]; !ok {

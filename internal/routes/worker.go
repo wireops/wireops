@@ -123,6 +123,8 @@ func RegisterWorkerRoutes(r *router.Router[*core.RequestEvent], app core.App, wo
 				lastUsedAt = tokenRecord.GetDateTime("last_used_at").String()
 			}
 
+			capabilities := []string{}
+			_ = rec.UnmarshalJSONField("capabilities", &capabilities)
 			tags := workerServer.GetWorkerTags(rec.Id)
 			jobs := workerJobsFor(jobCatalog, tags, workerJobRunMap[rec.Id])
 
@@ -141,6 +143,7 @@ func RegisterWorkerRoutes(r *router.Router[*core.RequestEvent], app core.App, wo
 				"version":           rec.GetString("version"),
 				"docker_version":    rec.GetString("docker_version"),
 				"compose_version":   rec.GetString("compose_version"),
+				"capabilities":      capabilities,
 				"os":                rec.GetString("os"),
 				"arch":              rec.GetString("arch"),
 				"cpu_usage":         rec.Get("cpu_usage"),
