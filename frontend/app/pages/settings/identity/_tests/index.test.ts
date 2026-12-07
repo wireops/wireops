@@ -42,9 +42,9 @@ function setupGlobals() {
   return { clipboardWrite, fetchMock, isAdmin, toastAdd }
 }
 
-function mountPage() {
+function mountPage(renderSlots = false) {
   return mount(IdentityPage, {
-    global: { stubs: { transition: false } },
+    global: { stubs: { transition: false }, renderStubDefaultSlot: renderSlots },
     shallow: true,
   })
 }
@@ -208,15 +208,30 @@ describe('settings/identity invite actions', () => {
     await flushPromises()
     isAdmin.value = true
     const account = { id: 'service-1', name: 'Automation', enabled: true }
+    type AccountAction = (account: { id: string; name: string; enabled: boolean }) => void
+    const page = wrapper.vm as typeof wrapper.vm & {
+      beginIssueApiKey: AccountAction
+      issueApiKey: () => Promise<void>
+      showIssueKeyModal: boolean
+      keyExpiration: string
+      createdApiKey: string
+      confirmRevokeApiKey: AccountAction
+      executeRevokeApiKey: () => Promise<void>
+      showRevokeKeyModal: boolean
+      confirmToggleSAEnabled: AccountAction
+      executeToggleSAEnabled: () => Promise<void>
+      showDisableSAModal: boolean
+      openApiKeys: Record<string, boolean>
+    }
 
     fetchMock
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ api_key: 'issued-key' }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([]) })
     const expiration = '2099-01-01T12:00'
-    ;(wrapper.vm as any).beginIssueApiKey(account)
-    expect((wrapper.vm as any).showIssueKeyModal).toBe(true)
-    ;(wrapper.vm as any).keyExpiration = expiration
-    await (wrapper.vm as any).issueApiKey()
+    page.beginIssueApiKey(account)
+    expect(page.showIssueKeyModal).toBe(true)
+    page.keyExpiration = expiration
+    await page.issueApiKey()
     expect(fetchMock).toHaveBeenCalledWith(
       'http://wireops.test/api/custom/service-accounts/service-1/keys',
       expect.objectContaining({
@@ -224,26 +239,53 @@ describe('settings/identity invite actions', () => {
         body: JSON.stringify({ expires_at: new Date(expiration).toISOString() }),
       }),
     )
-    expect((wrapper.vm as any).showIssueKeyModal).toBe(false)
-    expect((wrapper.vm as any).createdApiKey).toBe('issued-key')
+    expect(page.showIssueKeyModal).toBe(false)
+    expect(page.createdApiKey).toBe('issued-key')
     expect(toastAdd).toHaveBeenCalledWith({ title: 'API key issued', color: 'success' })
 
-    ;(wrapper.vm as any).confirmRevokeApiKey(account)
+    page.confirmRevokeApiKey(account)
     fetchMock
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([]) })
-    await (wrapper.vm as any).executeRevokeApiKey()
-    expect((wrapper.vm as any).showRevokeKeyModal).toBe(false)
+    await page.executeRevokeApiKey()
+    expect(page.showRevokeKeyModal).toBe(false)
     expect(toastAdd).toHaveBeenCalledWith({ title: 'API key revoked', color: 'success' })
 
-    ;(wrapper.vm as any).openApiKeys = { 'service-1': true }
-    ;(wrapper.vm as any).confirmToggleSAEnabled(account)
+    page.openApiKeys = { 'service-1': true }
+    page.confirmToggleSAEnabled(account)
     fetchMock
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([]) })
-    await (wrapper.vm as any).executeToggleSAEnabled()
-    expect((wrapper.vm as any).showDisableSAModal).toBe(false)
-    expect((wrapper.vm as any).openApiKeys['service-1']).toBe(false)
+    await page.executeToggleSAEnabled()
+    expect(page.showDisableSAModal).toBe(false)
+    expect(page.openApiKeys['service-1']).toBe(false)
     expect(toastAdd).toHaveBeenCalledWith({ title: 'Service account disabled', color: 'success' })
+  })
+
+  it('offers a replacement when a key expires with the page open', async () => {
+    const { fetchMock, isAdmin } = setupGlobals()
+    isAdmin.value = true
+    vi.stubGlobal('useRoute', () => ({ query: { tab: 'service-accounts' } }))
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date('2026-12-07T13:00:00Z'))
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve([{
+        id: 'service-1', name: 'Automation', enabled: true, role: 'operator',
+        key: { revoked: false, expires_at: '2026-12-07 13:00:01.000Z' },
+      }]),
+    })
+    const wrapper = mountPage(true)
+    try {
+      await flushPromises()
+      await wrapper.get('button').trigger('click')
+      expect(wrapper.find('[label="Revoke Key"]').exists()).toBe(true)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(wrapper.find('[label="Revoke Key"]').exists()).toBe(false)
+      expect(wrapper.find('[label="Create Key"]').exists()).toBe(true)
+    } finally {
+      wrapper.unmount()
+      vi.useRealTimers()
+    }
   })
 })

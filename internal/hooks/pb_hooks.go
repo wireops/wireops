@@ -238,14 +238,27 @@ func loadRepositoryTransportAuth(ctx context.Context, app core.App, repoID strin
 	return auth, true, err
 }
 
-func triggerRepositoryBackgroundClone(app core.App, repoID, gitURL, branch string) {
-	if branch == "" {
-		branch = "main"
-	}
-
+func triggerRepositoryBackgroundClone(app core.App, scheduler *sync.Scheduler, repoID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		if scheduler != nil {
+			release, err := scheduler.LockRepositoryWorkspace(ctx, repoID)
+			if err != nil {
+				log.Printf("[hooks] background clone timed out waiting for repo %s", repoID)
+				return
+			}
+			defer release()
+		}
+
+		repo, err := app.FindRecordById("repositories", repoID)
+		if err != nil {
+			return
+		}
+		gitURL, branch := repo.GetString("git_url"), repo.GetString("branch")
+		if branch == "" {
+			branch = "main"
+		}
 
 		auth, hasCred, err := loadRepositoryTransportAuth(ctx, app, repoID)
 		if err != nil {
@@ -343,7 +356,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 			return fmt.Errorf("list repositories using key %s: %w", e.Record.Id, err)
 		}
 		for _, repository := range repositories {
-			triggerRepositoryBackgroundClone(app, repository.Id, repository.GetString("git_url"), repository.GetString("branch"))
+			triggerRepositoryBackgroundClone(app, scheduler, repository.Id)
 		}
 		return e.Next()
 	})
@@ -582,10 +595,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 	})
 
 	app.OnRecordAfterCreateSuccess("repositories").BindFunc(func(e *core.RecordEvent) error {
-		repoID := e.Record.Id
-		gitURL := e.Record.GetString("git_url")
-		branch := e.Record.GetString("branch")
-		triggerRepositoryBackgroundClone(app, repoID, gitURL, branch)
+		triggerRepositoryBackgroundClone(app, scheduler, e.Record.Id)
 		scheduler.RegisterRepo(e.Record)
 		return e.Next()
 	})
@@ -864,7 +874,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 		if original != nil && (e.Record.GetString("git_url") != original.GetString("git_url") ||
 			e.Record.GetString("branch") != original.GetString("branch") ||
 			e.Record.GetString("repository_key") != original.GetString("repository_key")) {
-			triggerRepositoryBackgroundClone(app, e.Record.Id, e.Record.GetString("git_url"), e.Record.GetString("branch"))
+			triggerRepositoryBackgroundClone(app, scheduler, e.Record.Id)
 		}
 		// Only restart the repo-level fetch ticker when its own cadence
 		// changed. Every fetch (including FetchRepo's own state-persist
@@ -1330,7 +1340,10 @@ func isSensitiveAuditField(name string) bool {
 func buildPasswordResetEmailHTML(actionURL string, duration time.Duration) string {
 	escapedURL := html.EscapeString(actionURL)
 	expiration := duration.String()
-	if duration%time.Minute == 0 {
+	switch {
+	case duration == time.Minute:
+		expiration = "1 minute"
+	case duration%time.Minute == 0:
 		expiration = fmt.Sprintf("%d minutes", duration/time.Minute)
 	}
 	return fmt.Sprintf(`<!DOCTYPE html>

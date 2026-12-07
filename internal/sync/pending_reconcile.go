@@ -118,6 +118,7 @@ func closePendingReconcile(app core.App, record *core.Record, status, message st
 			return fmt.Errorf("read queue log: %w", err)
 		}
 		if entry != nil && entry.GetString("stack") == record.GetString("stack") &&
+			entry.GetString("commit_sha") == record.GetString("commit_sha") &&
 			entry.GetString("trigger") == "queue" && entry.GetString("status") == "queued" {
 			entry.Set("status", status)
 			entry.Set("output", entry.GetString("output")+"\n"+message)

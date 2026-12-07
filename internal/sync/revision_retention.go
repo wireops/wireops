@@ -2,6 +2,7 @@ package sync
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -19,6 +20,64 @@ import (
 )
 
 const revisionPruneSuffix = ".wireops-prune"
+
+// RecoverStagedRevisions finishes interrupted pruning before the server
+// starts serving revisions, regardless of its current retention policy.
+func (s *Scheduler) RecoverStagedRevisions() error {
+	storage, err := os.OpenRoot(s.reconciler.renderer.stackStorage)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer storage.Close()
+	entries, err := fs.ReadDir(storage.FS(), ".")
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		if entry.IsDir() {
+			if err := s.reconciler.recoverStackRevisionStorage(storage, entry.Name()); err != nil {
+				errs = append(errs, fmt.Errorf("stack %s: %w", entry.Name(), err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Reconciler) recoverStackRevisionStorage(storage *os.Root, stackID string) error {
+	dir, err := storage.OpenRoot(stackID)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	staged, err := stagedRevisionFiles(dir)
+	if err != nil || len(staged) == 0 {
+		return err
+	}
+	stack, err := r.app.FindRecordById("stacks", stackID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	revisions, err := r.app.FindRecordsByFilter("stack_revisions", "stack = {:stack}", "", 0, 0, dbx.Params{"stack": stackID})
+	if err != nil {
+		return err
+	}
+	return recoverStagedRevisions(dir, staged, revisionVersionCounts(revisions), stack.GetInt("current_version"), stack.GetInt("deployed_version"))
+}
+
+func revisionVersionCounts(revisions []*core.Record) map[int]int {
+	counts := make(map[int]int, len(revisions))
+	for _, revision := range revisions {
+		counts[revision.GetInt("version")]++
+	}
+	return counts
+}
 
 func (r *Reconciler) retainRevisions(ctx context.Context, stack *core.Record, now time.Time, policy config.StackRetention, apply bool) (RetentionCounts, error) {
 	var counts RetentionCounts
@@ -51,13 +110,13 @@ func (r *Reconciler) retainRevisions(ctx context.Context, stack *core.Record, no
 	defer directory.Close()
 
 	current, deployed := stack.GetInt("current_version"), stack.GetInt("deployed_version")
-	versionCounts := make(map[int]int, len(revisions))
-	for _, revision := range revisions {
-		versionCounts[revision.GetInt("version")]++
-	}
+	versionCounts := revisionVersionCounts(revisions)
 	var errs []error
 	if apply {
-		if err := recoverStagedRevisions(directory, versionCounts, current, deployed); err != nil {
+		staged, err := stagedRevisionFiles(directory)
+		if err != nil {
+			errs = append(errs, err)
+		} else if err := recoverStagedRevisions(directory, staged, versionCounts, current, deployed); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -139,14 +198,12 @@ func (r *Reconciler) pruneRevision(root *os.Root, revision *core.Record) error {
 	return nil
 }
 
-// A staged file with a live DB row belongs to an interrupted deletion and
-// must be restored. If the DB deletion committed, only the file cleanup remains.
-func recoverStagedRevisions(root *os.Root, versions map[int]int, current, deployed int) error {
+func stagedRevisionFiles(root *os.Root) (map[int]string, error) {
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var errs []error
+	stagedFiles := make(map[int]string)
 	for _, entry := range entries {
 		filename, staged := strings.CutSuffix(entry.Name(), revisionPruneSuffix)
 		if !staged || !entry.Type().IsRegular() {
@@ -156,14 +213,26 @@ func recoverStagedRevisions(root *os.Root, versions map[int]int, current, deploy
 		if err != nil || version <= 0 || filename != fmt.Sprintf("v%d.yml", version) {
 			continue
 		}
+		stagedFiles[version] = filename
+	}
+	return stagedFiles, nil
+}
+
+// A staged file with a live DB row belongs to an interrupted deletion and
+// must be restored. If the DB deletion committed, only the file cleanup remains.
+func recoverStagedRevisions(root *os.Root, stagedFiles map[int]string, versions map[int]int, current, deployed int) error {
+	var errs []error
+	for version, filename := range stagedFiles {
+		staged := filename + revisionPruneSuffix
+		var err error
 		if versions[version] > 0 || version == current || version == deployed {
 			if _, err := root.Lstat(filename); !errors.Is(err, fs.ErrNotExist) {
 				errs = append(errs, fmt.Errorf("cannot restore staged revision %s because its original path is occupied", filename))
 				continue
 			}
-			err = root.Rename(entry.Name(), filename)
+			err = root.Rename(staged, filename)
 		} else {
-			err = root.Remove(entry.Name())
+			err = root.Remove(staged)
 		}
 		if err != nil {
 			errs = append(errs, err)

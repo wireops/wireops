@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/apis"
 	"github.com/pocketbase/pocketbase/core"
@@ -21,6 +22,18 @@ import (
 	"github.com/wireops/wireops/internal/crypto"
 	"github.com/wireops/wireops/internal/logstream"
 )
+
+func TestPasswordResetEmailShowsConfiguredExpiration(t *testing.T) {
+	for duration, text := range map[time.Duration]string{
+		time.Minute:      "1 minute",
+		2 * time.Minute:  "2 minutes",
+		30 * time.Second: "30s",
+	} {
+		if body := buildPasswordResetEmailHTML("https://wireops.test/reset", duration); !strings.Contains(body, "expires in "+text+".") {
+			t.Errorf("reset email for %s should say it expires in %s", duration, text)
+		}
+	}
+}
 
 func TestValidateRepositoryKeyAssignment(t *testing.T) {
 	app, err := tests.NewTestApp()

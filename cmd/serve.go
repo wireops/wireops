@@ -406,6 +406,9 @@ func Execute() error {
 		if err := wiresync.RecoverOrphanState(app); err != nil {
 			log.Printf("Warning: orphan state recovery error: %v", err)
 		}
+		if err := scheduler.RecoverStagedRevisions(); err != nil {
+			log.Printf("Warning: revision pruning recovery error: %v", err)
+		}
 
 		if err := scheduler.Start(); err != nil {
 			log.Printf("Warning: scheduler start error: %v", err)

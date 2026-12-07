@@ -2,8 +2,12 @@ package backup
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestPruneRemoteScheduledBackupsKeepsManualAndReservedCopies(t *testing.T) {
@@ -42,6 +46,65 @@ func TestPruneRemoteScheduledBackupsKeepsManualAndReservedCopies(t *testing.T) {
 	}
 	if remaining[old] || !remaining[newest] || !remaining[reserved] || !remaining[manual] || !remaining[likeAuto] {
 		t.Fatalf("unexpected remaining replicas: %v", remaining)
+	}
+}
+
+func TestRemoteScheduledPruningSerializesListingsWithDeletions(t *testing.T) {
+	app := newS3TestApp(t)
+	deleting, releaseDelete := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseDelete) })
+	listings := make(chan struct{}, 3)
+	server := &fakeS3Server{objects: make(map[string]fakeS3Object)}
+	server.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodDelete:
+			select {
+			case <-deleting:
+			default:
+				close(deleting)
+			}
+			<-releaseDelete
+		case r.URL.Query().Get("list-type") == "2":
+			listings <- struct{}{}
+		}
+		server.handle(w, r)
+	}))
+	t.Cleanup(server.Close)
+	defer release()
+	saveS3Integration(t, app, true, fakeS3Config(t, server, "wireops-backups"))
+	app.Settings().Backups.CronMaxKeep = 1
+	const newer = "@auto_pb_backup_wireops_20261204030000.zip"
+	const older = "@auto_pb_backup_wireops_20261203030000.zip"
+	for _, key := range []string{newer, older} {
+		if err := PutRemote(t.Context(), app, key, strings.NewReader("test"), 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- PruneRemoteScheduledBackups(ctx, app, newer) }()
+	select {
+	case <-deleting:
+	case <-ctx.Done():
+		t.Fatal("first pruning pass did not start deleting its candidate")
+	}
+	<-listings
+	go func() { second <- PruneRemoteScheduledBackups(ctx, app, older) }()
+	select {
+	case <-listings:
+		t.Error("second pruning pass listed replicas during the first pass")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	if err := <-first; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err == nil || !strings.Contains(err.Error(), "missing from the remote listing") {
+		t.Fatalf("second prune should observe that its replica was removed, got %v", err)
+	}
+	if server.objectCount() != 1 {
+		t.Fatal("pruning must leave a scheduled backup in remote storage")
 	}
 }
 

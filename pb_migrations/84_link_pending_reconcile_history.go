@@ -39,16 +39,22 @@ func init() {
 		if err := app.Save(pending); err != nil {
 			return err
 		}
-		// Existing pending rows had no direct link. Match only within their
-		// own stack and only to the most recent queued event.
+		// Legacy writes saved the pending row first, then its queue log.
+		// Leave the link empty if the historical pair cannot be identified.
 		if _, err := app.DB().NewQuery(`
 			UPDATE stack_pending_reconciles
-			SET sync_log = COALESCE((
-				SELECT id FROM sync_logs
-				WHERE stack = stack_pending_reconciles.stack AND trigger = 'queue' AND status = 'queued'
-				ORDER BY created DESC, id DESC LIMIT 1
-			), '')
+			SET sync_log = (
+				SELECT CASE WHEN count(*) = 1 THEN min(l.id) ELSE '' END FROM sync_logs l
+				WHERE l.stack = stack_pending_reconciles.stack AND l.trigger = 'queue' AND l.status = 'queued'
+				  AND l.commit_sha = stack_pending_reconciles.commit_sha AND l.created >= stack_pending_reconciles.created
+				  AND l.commit_message = 'Added to offline queue (original trigger: ' || stack_pending_reconciles.trigger || ')'
+			)
 			WHERE sync_log = ''
+			  AND NOT EXISTS (
+				SELECT 1 FROM stack_pending_reconciles other
+				WHERE other.stack = stack_pending_reconciles.stack AND other.id != stack_pending_reconciles.id
+				  AND other.commit_sha = stack_pending_reconciles.commit_sha AND other.trigger = stack_pending_reconciles.trigger
+			  )
 		`).Execute(); err != nil {
 			return err
 		}

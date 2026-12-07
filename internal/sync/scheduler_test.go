@@ -25,6 +25,89 @@ func newSchedulerTestRepo(t *testing.T) *core.Record {
 	return core.NewRecord(col)
 }
 
+type pendingReplayDispatcher struct {
+	fakeDispatcher
+	workers chan string
+}
+
+func (d *pendingReplayDispatcher) IsConnected(workerID string) bool {
+	select {
+	case d.workers <- workerID:
+	default:
+	}
+	return true
+}
+
+func TestPendingReconcileSweepWaitsForCapacityAndSkipsBlockedCron(t *testing.T) {
+	app, blocked := newReconcilerPhase1TestApp(t)
+	stacks := blocked.Collection()
+	stacks.Fields.Add(&core.TextField{Name: "worker"}, &core.BoolField{Name: "secret_error"})
+	if err := app.Save(stacks); err != nil {
+		t.Fatal(err)
+	}
+	blocked.Set("worker", "blocked-worker")
+	blocked.Set("secret_error", true)
+	if err := app.Save(blocked); err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := &pendingReplayDispatcher{workers: make(chan string, 1)}
+	s := NewScheduler(app, dispatcher)
+	t.Cleanup(s.Shutdown)
+	s.syncSemaphore = make(chan struct{}, 1)
+	if err := s.reconciler.queuePendingReconcile(blocked.Id, "cron", "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.DB().Update("stack_pending_reconciles", dbx.Params{"created": "2020-01-01 00:00:00.000Z"}, dbx.HashExp{"stack": blocked.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var eligible []*core.Record
+	for _, trigger := range []string{"manual", "webhook"} {
+		stack := core.NewRecord(stacks)
+		stack.Set("name", trigger)
+		stack.Set("status", "active")
+		stack.Set("worker", "eligible-worker")
+		stack.Set("secret_error", true)
+		if err := app.Save(stack); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.reconciler.queuePendingReconcile(stack.Id, trigger, trigger); err != nil {
+			t.Fatal(err)
+		}
+		eligible = append(eligible, stack)
+	}
+
+	s.syncSemaphore <- struct{}{}
+	s.TriggerPendingReconciles("")
+	select {
+	case worker := <-dispatcher.workers:
+		if worker != "eligible-worker" {
+			t.Fatalf("selected worker %q for replay", worker)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pending sweep did not select an eligible worker")
+	}
+	<-s.syncSemaphore
+	for _, stack := range eligible {
+		deadline := time.Now().Add(3 * time.Second)
+		for {
+			pending, err := pendingReconciles(app, stack.Id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(pending) == 0 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s intent was skipped while capacity was occupied", stack.GetString("name"))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if pending, err := pendingReconciles(app, blocked.Id); err != nil || len(pending) != 1 {
+		t.Fatalf("blocked cron intent did not stay pending: %v, %v", pending, err)
+	}
+}
+
 func TestResolveSyncInterval(t *testing.T) {
 	t.Setenv("SCAN_PERIOD", "")
 

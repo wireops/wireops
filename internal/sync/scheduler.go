@@ -16,11 +16,12 @@ import (
 )
 
 type Scheduler struct {
-	mu         sync.Mutex
-	jobs       map[string]context.CancelFunc // keyed by stack ID
-	repoJobs   map[string]context.CancelFunc // keyed by repository ID
-	reconciler *Reconciler
-	app        core.App
+	mu              sync.Mutex
+	jobs            map[string]context.CancelFunc // keyed by stack ID
+	repoJobs        map[string]context.CancelFunc // keyed by repository ID
+	reconciler      *Reconciler
+	app             core.App
+	pendingReplayMu sync.Mutex
 
 	// rootCtx / rootCancel are used for a global graceful shutdown.
 	// Shutdown() cancels rootCtx, causing all goroutines to stop.
@@ -158,6 +159,16 @@ func (s *Scheduler) RemoveRepoWorkspace(repoID string) error {
 	return s.reconciler.RemoveRepoWorkspace(repoID)
 }
 
+// LockRepositoryWorkspace serializes checkout writes with the reconciler.
+// Callers must use an existing repository ID and release the lock once done.
+func (s *Scheduler) LockRepositoryWorkspace(ctx context.Context, repoID string) (release func(), err error) {
+	lock := s.reconciler.repoMutex(repoID)
+	if err := lock.LockContext(ctx); err != nil {
+		return nil, err
+	}
+	return lock.Unlock, nil
+}
+
 func (s *Scheduler) TriggerSync(stackID, trigger string, queueTotal int, userID string) {
 	ctx := contextutil.WithUserID(s.rootCtx, userID)
 	go s.safeRun(ctx, fmt.Sprintf("sync[%s] trigger=%s", stackID, trigger), func() error {
@@ -258,20 +269,29 @@ func (s *Scheduler) TriggerTransfer(stackID, targetWorkerID string, userID strin
 func (s *Scheduler) TriggerPendingReconciles(workerID string) {
 	ctx := contextutil.WithUserID(s.rootCtx, "system")
 	go s.safeRun(ctx, fmt.Sprintf("pending-reconciles[worker=%s]", workerID), func() error {
+		// A capacity-bound sweep can outlive the retry interval. Keep one
+		// waiter and let the next sweep pick up any new reconnects.
+		if !s.pendingReplayMu.TryLock() {
+			return nil
+		}
+		defer s.pendingReplayMu.Unlock()
 		var stacks []struct {
 			ID     string `db:"id"`
 			Worker string `db:"worker"`
 		}
 		if err := s.app.DB().NewQuery(`
-			SELECT s.id, s.worker FROM stacks s
+			SELECT s.id, s.worker FROM stacks s JOIN stack_pending_reconciles q ON q.id = (
+				SELECT latest.id FROM stack_pending_reconciles latest WHERE latest.stack = s.id
+				ORDER BY latest.created DESC, latest.id DESC LIMIT 1
+			)
 			WHERE ({:worker} = '' OR s.worker = {:worker}) AND s.status != 'paused'
-			  AND EXISTS (SELECT 1 FROM stack_pending_reconciles q WHERE q.stack = s.id)
-			ORDER BY (SELECT min(q.created) FROM stack_pending_reconciles q WHERE q.stack = s.id), s.id
+			  AND (q.trigger != 'cron' OR NOT s.secret_error)
+			ORDER BY q.created, q.id
 		`).Bind(dbx.Params{"worker": workerID}).WithContext(ctx).All(&stacks); err != nil {
 			return fmt.Errorf("list pending reconciles: %w", err)
 		}
 		for _, stack := range stacks {
-			if ctx.Err() != nil || s.reconciler.dispatcher == nil || !s.reconciler.dispatcher.IsConnected(stack.Worker) ||
+			if s.reconciler.dispatcher == nil || !s.reconciler.dispatcher.IsConnected(stack.Worker) ||
 				s.reconciler.IsSyncing(stack.ID) {
 				continue
 			}
@@ -283,8 +303,8 @@ func (s *Scheduler) TriggerPendingReconciles(workerID string) {
 						return s.reconciler.replayPendingReconcile(ctx, stack.ID, stack.Worker, len(stacks))
 					})
 				}()
-			default:
-				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		}
 		return nil

@@ -11,10 +11,13 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/wireops/wireops/internal/backup/remote"
 	"github.com/wireops/wireops/internal/safepath"
 )
+
+var remotePruneSlot = semaphore.NewWeighted(1)
 
 // PutRemote uploads r (size bytes) under key to the configured S3
 // integration, encrypting content first unless explicitly disabled (see
@@ -117,6 +120,11 @@ func PruneRemoteScheduledBackups(ctx context.Context, app core.App, createdKey s
 	if keep <= 0 || !isScheduledBackupKey(createdKey) {
 		return nil
 	}
+	// Concurrent passes must choose their deletions from successive listings.
+	if err := remotePruneSlot.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer remotePruneSlot.Release(1)
 
 	storage, err := buildRemoteStorage(app)
 	if err != nil {

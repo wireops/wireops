@@ -182,33 +182,36 @@ func retainSyncLogs(ctx context.Context, app core.App, stackID string, now time.
 
 	const batchSize = 200
 	slices.Reverse(candidates)
-	var removed int
-	err := app.RunInTransaction(func(tx core.App) error {
-		for _, candidate := range candidates[:min(batchSize, len(candidates))] {
-			if err := ctx.Err(); err != nil {
-				return err
+	for batch := range slices.Chunk(candidates, batchSize) {
+		var removed int
+		err := app.RunInTransaction(func(tx core.App) error {
+			for _, candidate := range batch {
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				row, err := tx.FindRecordById("sync_logs", candidate.ID)
+				if errors.Is(err, sql.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if row.GetString("status") != candidate.Status ||
+					!row.GetDateTime("updated").Time().Equal(candidate.Updated.Time()) {
+					continue
+				}
+				// PocketBase cascades the removal to sync_log_phases.
+				if err := tx.Delete(row); err != nil {
+					return fmt.Errorf("delete sync log %s: %w", row.Id, err)
+				}
+				removed++
 			}
-			row, err := tx.FindRecordById("sync_logs", candidate.ID)
-			if errors.Is(err, sql.ErrNoRows) {
-				continue
-			}
-			if err != nil {
-				return err
-			}
-			if row.GetString("status") != candidate.Status ||
-				!row.GetDateTime("updated").Time().Equal(candidate.Updated.Time()) {
-				continue
-			}
-			// PocketBase cascades the removal to sync_log_phases.
-			if err := tx.Delete(row); err != nil {
-				return fmt.Errorf("delete sync log %s: %w", row.Id, err)
-			}
-			removed++
+			return nil
+		})
+		if err != nil {
+			return counts, err
 		}
-		return nil
-	})
-	if err == nil {
-		counts.Removed = removed
+		counts.Removed += removed
 	}
-	return counts, err
+	return counts, nil
 }

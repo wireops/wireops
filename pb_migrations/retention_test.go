@@ -8,12 +8,11 @@ import (
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tests"
-	"github.com/pocketbase/pocketbase/tools/types"
 
 	"github.com/wireops/wireops/internal/auth"
 )
 
-func TestPendingReconcileMigrationLinksOnlyTheLatestQueueLog(t *testing.T) {
+func TestPendingReconcileMigrationLinksOnlyMatchingQueueLogs(t *testing.T) {
 	app, err := tests.NewTestApp()
 	if err != nil {
 		t.Fatal(err)
@@ -36,21 +35,28 @@ func TestPendingReconcileMigrationLinksOnlyTheLatestQueueLog(t *testing.T) {
 		return record
 	}
 	stack := insert("stacks", map[string]any{"name": "legacy-queue"})
-	for _, version := range []string{"old", "current", "finished"} {
-		status, trigger := "queued", "queue"
-		if version == "finished" {
-			status, trigger = "success", "manual"
-		}
-		record := insert("sync_logs", map[string]any{
-			"stack": stack.Id, "status": status, "trigger": trigger, "commit_sha": version,
-		})
-		if version == "old" {
-			if _, err := app.DB().Update("sync_logs", dbx.Params{"created": types.NowDateTime().AddDate(0, 0, -1)}, dbx.HashExp{"id": record.Id}).Execute(); err != nil {
-				t.Fatal(err)
-			}
-		}
+	insertPending := func(commit string) *core.Record {
+		return insert("stack_pending_reconciles", map[string]any{"stack": stack.Id, "trigger": "manual", "commit_sha": commit})
 	}
-	pending := insert("stack_pending_reconciles", map[string]any{"stack": stack.Id, "trigger": "manual"})
+	insertLog := func(commit, originalTrigger string) *core.Record {
+		return insert("sync_logs", map[string]any{
+			"stack": stack.Id, "status": "queued", "trigger": "queue", "commit_sha": commit,
+			"commit_message": "Added to offline queue (original trigger: " + originalTrigger + ")",
+		})
+	}
+	oldLog := insertLog("current", "manual")
+	if _, err := app.DB().Update("sync_logs", dbx.Params{"created": "2020-01-01 00:00:00.000Z"}, dbx.HashExp{"id": oldLog.Id}).Execute(); err != nil {
+		t.Fatal(err)
+	}
+	pending := insertPending("current")
+	ambiguous := insertPending("ambiguous")
+	unmatched := insertPending("missing")
+	matchingLog := insertLog("current", "manual")
+	insertLog("current", "cron")
+	insertLog("other-commit", "manual")
+	insertLog("ambiguous", "manual")
+	insertLog("ambiguous", "manual")
+	links := map[string]string{pending.Id: matchingLog.Id, ambiguous.Id: "", unmatched.Id: ""}
 	for _, migration := range core.AppMigrations.Items() {
 		if migration.File != "84_link_pending_reconcile_history.go" {
 			continue
@@ -58,13 +64,14 @@ func TestPendingReconcileMigrationLinksOnlyTheLatestQueueLog(t *testing.T) {
 		if err := migration.Up(app); err != nil {
 			t.Fatal(err)
 		}
-		reloaded, err := app.FindRecordById("stack_pending_reconciles", pending.Id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry, err := app.FindRecordById("sync_logs", reloaded.GetString("sync_log"))
-		if err != nil || entry.GetString("commit_sha") != "current" {
-			t.Fatalf("pending record was not linked to its latest queue log: %v", err)
+		for id, want := range links {
+			reloaded, err := app.FindRecordById("stack_pending_reconciles", id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reloaded.GetString("sync_log"); got != want {
+				t.Errorf("pending record %s link = %q, want %q", id, got, want)
+			}
 		}
 		return
 	}

@@ -179,7 +179,25 @@ async function updateUserRole(user: any, role: string) {
 }
 
 // --- Service Accounts & API Keys ---
-const serviceAccounts = ref<any[]>([])
+type ServiceAccountKey = {
+  revoked: boolean
+  expires_at: string
+  key_prefix: string
+  created: string
+  last_used_at: string
+}
+
+type ServiceAccount = {
+  id: string
+  name: string
+  enabled: boolean
+  role: string
+  description?: string
+  created_by_email?: string
+  key?: ServiceAccountKey | null
+}
+
+const serviceAccounts = ref<ServiceAccount[]>([])
 const serviceAccountsLoading = ref(false)
 const showCreateServiceAccountModal = ref(false)
 const createSAModalRef = ref<any>(null)
@@ -288,11 +306,38 @@ async function issueApiKey() {
   }
 }
 
-function apiKeyIsActive(key: { revoked: boolean; expires_at: string } | null) {
-  if (!key || key.revoked) return false
-  if (!key.expires_at || key.expires_at.startsWith('0001')) return true
-  return Date.parse(key.expires_at.replace(' ', 'T')) > Date.now()
+const apiKeyClock = ref(Date.now())
+const maxTimeoutMs = 2_147_483_647
+
+function apiKeyExpirationTime(key: ServiceAccount['key']): number {
+  if (!key || key.revoked) return 0
+  if (!key.expires_at || key.expires_at.startsWith('0001')) return Infinity
+  return Date.parse(key.expires_at.replace(' ', 'T'))
 }
+
+function apiKeyIsActive(key: ServiceAccount['key']) {
+  return apiKeyExpirationTime(key) > apiKeyClock.value
+}
+
+watch(serviceAccounts, (accounts, _, onCleanup) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function scheduleExpiration() {
+    const now = Date.now()
+    apiKeyClock.value = now
+    let nextExpiration = Infinity
+    for (const account of accounts) {
+      const expiration = apiKeyExpirationTime(account.key)
+      if (expiration > now && expiration < nextExpiration) nextExpiration = expiration
+    }
+    if (Number.isFinite(nextExpiration)) {
+      timer = setTimeout(scheduleExpiration, Math.min(nextExpiration - now, maxTimeoutMs))
+    }
+  }
+
+  scheduleExpiration()
+  onCleanup(() => clearTimeout(timer))
+})
 
 const showRevokeKeyModal = ref(false)
 const saToRevokeKey = ref<any>(null)

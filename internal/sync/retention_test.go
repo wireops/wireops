@@ -65,6 +65,10 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 	waiting := makeLog("manual", "waiting_jobs", 120)
 	legacyQueue := makeLog("queue", "queued", 8)
 	resumedQueue := makeLog("queue", "queue_resumed", 8)
+	const extraLogs = 205
+	for range extraLogs {
+		makeLog("cron", "noop", 60)
+	}
 	if err := r.queuePendingReconcile(stack.Id, "manual", "123"); err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +112,7 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 	}
 
 	preview := r.retainStack(t.Context(), stack, now, policy, true)
-	if preview.Failed || preview.Logs.Candidates != 4 || preview.Logs.Removed != 0 ||
+	if preview.Failed || preview.Logs.Candidates != 4+extraLogs || preview.Logs.Removed != 0 ||
 		preview.Revisions.Candidates != 1 || preview.Revisions.Removed != 0 {
 		t.Fatalf("unexpected preview: %+v", preview)
 	}
@@ -122,7 +126,7 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 		t.Fatalf("cleanup did not skip an in-flight stack: %+v", busy)
 	}
 	res := r.retainStack(t.Context(), stack, now, policy, false)
-	if res.Failed || res.Logs.Removed != 4 || res.Revisions.Removed != 1 {
+	if res.Failed || res.Logs.Removed != 4+extraLogs || res.Revisions.Removed != 1 {
 		t.Fatalf("unexpected cleanup: %+v", res)
 	}
 	for _, id := range []string{olderSuccess, olderError, legacyQueue, resumedQueue} {
@@ -152,27 +156,46 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 }
 
 func TestRevisionRetentionRecoversInterruptedDeletion(t *testing.T) {
-	dir := t.TempDir()
-	root, err := os.OpenRoot(dir)
-	if err != nil {
+	app, stack := newReconcilerPhase1TestApp(t)
+	renderer := NewRenderer(app)
+	renderer.stackStorage = t.TempDir()
+	scheduler := &Scheduler{reconciler: &Reconciler{app: app, renderer: renderer}}
+	revisions := core.NewBaseCollection("stack_revisions")
+	revisions.Fields.Add(&core.RelationField{Name: "stack", CollectionId: stack.Collection().Id, MaxSelect: 1})
+	revisions.Fields.Add(&core.NumberField{Name: "version"})
+	if err := app.Save(revisions); err != nil {
 		t.Fatal(err)
 	}
-	defer root.Close()
+	revision := core.NewRecord(revisions)
+	revision.Set("stack", stack.Id)
+	revision.Set("version", 1)
+	if err := app.Save(revision); err != nil {
+		t.Fatal(err)
+	}
+	stack.Set("current_version", 3)
+	if err := app.Save(stack); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(renderer.stackStorage, stack.Id)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, version := range []int{1, 2, 3} {
 		name := fmt.Sprintf("v%d.yml%s", version, revisionPruneSuffix)
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("compose"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := recoverStagedRevisions(root, map[int]int{1: 1}, 3, 3); err != nil {
+	t.Setenv("STACK_REVISION_RETENTION_MODE", "off")
+	if err := scheduler.RecoverStagedRevisions(); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"v1.yml", "v3.yml"} {
-		if _, err := root.Stat(name); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := root.Stat("v2.yml" + revisionPruneSuffix); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(dir, "v2.yml"+revisionPruneSuffix)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("committed revision file was not cleared: %v", err)
 	}
 }

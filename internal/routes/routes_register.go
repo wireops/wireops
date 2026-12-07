@@ -297,6 +297,15 @@ func (rr routeRegistrar) repoFilesSetupByID(e *core.RequestEvent, repoID string)
 // handler open regardless of the caller's deadline.
 func (rr routeRegistrar) repoFilesSetupByIDContext(e *core.RequestEvent, ctx context.Context, repoID string) (string, bool) {
 	repo, err := rr.app.FindRecordById("repositories", repoID)
+	if err == nil && rr.scheduler != nil {
+		release, lockErr := rr.scheduler.LockRepositoryWorkspace(ctx, repoID)
+		if lockErr != nil {
+			_ = e.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to sync repository: %v", lockErr)})
+			return "", false
+		}
+		defer release()
+		repo, err = rr.app.FindRecordById("repositories", repoID)
+	}
 	if err != nil {
 		_ = e.JSON(http.StatusNotFound, map[string]string{"error": "repository not found"})
 		return "", false
@@ -609,38 +618,13 @@ func (rr routeRegistrar) registerRepositoryRoutes() {
 	}).BindFunc(rbac.Require(rbac.CapViewStacks))
 
 	rr.r.GET("/api/custom/repositories/{id}/files", func(e *core.RequestEvent) error {
-		repoID := e.Request.PathValue("id")
-		if repoID == "" {
-			return e.JSON(http.StatusBadRequest, map[string]string{"error": "missing id"})
+		repoDir, ok := rr.repoFilesSetup(e)
+		if !ok {
+			return nil
 		}
 
-		repo, err := rr.app.FindRecordById("repositories", repoID)
-		if err != nil {
-			return e.JSON(http.StatusNotFound, map[string]string{"error": "repository not found"})
-		}
-
-		workspace := config.GetReposWorkspace()
-		var auth transport.AuthMethod
-		if cred, err := loadRepositoryCredential(e.Request.Context(), rr.app, repoID); err == nil && cred != nil {
-			resolvedAuth, err := git.ResolveTransportAuth(*cred)
-			if err != nil {
-				return e.JSON(http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("invalid repository credential: %v", err)})
-			}
-			auth = resolvedAuth
-		}
-
-		branch := repo.GetString("branch")
-		if branch == "" {
-			branch = "main"
-		}
-
-		if _, err := git.CloneOrFetch(repoID, repo.GetString("git_url"), branch, auth, workspace); err != nil {
-			return e.JSON(http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("failed to sync repository: %v", err)})
-		}
-
-		repoDir := filepath.Join(workspace, repoID)
 		var files []string
-		err = filepath.WalkDir(repoDir, func(path string, d os.DirEntry, err error) error {
+		err := filepath.WalkDir(repoDir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
