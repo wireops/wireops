@@ -160,11 +160,12 @@ All collections are defined via Go migrations in `pb_migrations/`.
 | `stack_global_env_vars` / `job_global_env_vars` | Binding tables linking `global_env_vars` rows to stacks/jobs |
 | `stack_services` | `stack`, `service_name`, `container_name`, `status` |
 | `stack_revisions` | `stack`, `version` — numbered snapshots of rendered compose YAML |
-| `stack_pending_reconciles` | `stack`, `trigger`, `commit_sha` — queue for offline worker reconnect |
+| `stack_pending_reconciles` | `stack`, `trigger`, `commit_sha`, `sync_log` — latest request for an offline worker, linked to its queue event |
 | `sync_logs` | `stack`, `trigger`, `status`, `output`, `duration_ms` |
 | `workers` | `hostname`, `fingerprint`, `status` (ACTIVE/REVOKED), `health_history`, `heavy_concurrency`/`active_heavy`/`queued_heavy` (deploy slot capacity and live occupancy, from heartbeats) |
+| `worker_commands` | Internal dispatch metadata and acknowledgement timing. Terminal records expire after 7 days and are removed in batches. Inspect and metrics probes skip history. Command envelopes and results are delivered in memory. |
 | `scheduled_jobs` | `repository`, `job_file`, `enabled`, `status` |
-| `job_runs` | `job`, `worker`, `status`, `output`, `expires_at` (30-day TTL) |
+| `job_runs` | `job`, `worker`, `status`, `output`, `expires_at` (7-day default TTL, terminal runs only) |
 | `integrations` | `slug`, `enabled`, `config` (JSON) — also stores Vault/Infisical backend config (address/token, site_url/client_id/client_secret, etc.) |
 
 (\* = AES-GCM encrypted at rest via `SECRET_KEY`)
@@ -222,7 +223,7 @@ A stack is normally driven by a compose file alone, not a compose file plus a se
 4. On tick: resolves matching workers by tags, creates a `job_runs` record, dispatches `RunJobCommand` via WebSocket.
    - Before dispatch (after worker-policy checks), the image's registry host is resolved and the matching `registry_credentials` entry, if any, is attached as `RegistryAuthB64`/`InsecureRegistries` — same `registry.BuildDockerAuthForHosts` rules as stacks: no match → anonymous pull, an undecryptable match fails the run.
 5. Worker runs `docker run --rm` asynchronously, then pushes `MsgJobCompleted` with exit code and output.
-6. Server marks the run as `success` or `error`, updates `last_run_at`. Stalled runs (> 1 hour) are swept every 5 minutes.
+6. Server marks the run as `success` or `error`, updates `last_run_at`. Every 5 minutes, the server checks pending runs older than 15 minutes and running jobs past the greater of 1 hour or their dispatched timeout plus 5 minutes.
 
 ---
 
@@ -243,6 +244,7 @@ All custom routes are prefixed `/api/custom/`. PocketBase also auto-exposes CRUD
 | `GET` | `/stacks/{id}/resources` | Volumes + networks |
 | `GET` | `/stacks/{id}/compose` | Read rendered compose YAML |
 | `GET` | `/stacks/{id}/revisions/{version}` | Read rendered compose YAML for a specific version |
+| `GET` | `/retention/preview` | Admin preview of eligible and protected deploy logs and revisions per stack, including busy stacks and estimated payload bytes |
 | `GET` | `/stacks/{id}/render-overrides` | View persisted render-time overrides (+ diff vs git) |
 | `PUT` | `/stacks/{id}/render-overrides` | Set per-service image/ports/networks/scale overrides (not committed to git); gated by `allow_render_overrides` worker policy; image/ports/networks changes force-recreate, scale-only changes adjust replicas in place |
 | `DELETE` | `/stacks/{id}/render-overrides` | Clear render overrides; force-recreates |
@@ -378,7 +380,18 @@ list comes from `rbac.CapabilitiesFor`, derived from the same
 | `MAX_CONCURRENT_SYNCS` | Reconciles running at once across the whole server — cron ticks, manual syncs, rollbacks, force-redeploys, transfers (default: `10`). Per stack, `stackMutex` still allows only one |
 | `MAX_CONCURRENT_FETCHES` | Repository git fetches running at once (default: `5`). A separate pool from `MAX_CONCURRENT_SYNCS`, so a slow remote cannot starve deploys |
 
+Stack history retention runs daily and is controlled by environment variables. Both modes default to `preview` and accept `apply` and `off`. Use the admin preview before the first cleanup.
+
+| Variable | Default |
+|---|---|
+| `SYNC_LOG_RETENTION_MODE` | `preview` |
+| `SYNC_LOG_RETENTION_SUCCESS_DAYS` / `SYNC_LOG_RETENTION_FAILURE_DAYS` / `SYNC_LOG_RETENTION_QUEUE_DAYS` | `30` / `90` / `7` |
+| `SYNC_LOG_RETENTION_KEEP` | `10` completed logs per stack, with the latest error or degraded result also protected |
+| `STACK_REVISION_RETENTION_MODE` | `preview` |
+| `STACK_REVISION_RETENTION_DAYS` / `STACK_REVISION_RETENTION_KEEP` | `30` / `20`. Current and deployed versions are always protected. |
+
 ### Worker
+
 | Variable | Description |
 |---|---|
 | `SERVER_URL` | **Required.** HTTPS URL of the wireops server |
@@ -388,6 +401,9 @@ list comes from `rbac.CapabilitiesFor`, derived from the same
 | `WORKER_LIGHT_CONCURRENCY` | Probe/inspect/status/resources commands run at once (default: `5`) |
 | `WORKER_INTERACTIVE_CONCURRENCY` | Human-waiting commands (container actions, logs, exec, terminal) run at once (default: `3`) |
 | `WORKER_MAX_QUEUE_DEPTH` | Commands allowed to wait for a slot before new ones are answered `rejected: worker overloaded` (default: `50`) |
+| `WORKER_SPOOL_DIR` | Optional dedicated spool path. Defaults to `WORKER_STACK_DIR/spool`. Drain the old pending queue before changing it. |
+| `WORKER_SPOOL_QUARANTINE_DAYS` | Retention for quarantined envelopes, counted from quarantine time (default: `14`) |
+| `WORKER_SPOOL_PENDING_ALERT_HOURS` | Age of the oldest pending message that triggers a worker log warning (default: `24`). Deliverable messages are kept until acknowledgement. |
 
 ### MCP Server
 | Variable | Description |
@@ -472,7 +488,7 @@ A third deployable (`mcp/`, image from `Dockerfile.mcp`, binary `wireops-mcp`) t
 - **Secrets providers** (`internal/secrets/`): pluggable `SecretProvider` registry, `ValidProviders = ["internal", "vault", "infisical"]`, all three implemented and functional. `internal` encrypts the value at rest (AES-GCM, `SECRET_KEY`). `vault`/`infisical` store a reference string (`<mount>/data/<path>#<field>` / `<project-id>/<environment>/<secret-path>#<SECRET_NAME>`) resolved at deploy time against a backend configured via the `integrations` collection (category "Secret Backend"), not server env vars. Once an env var is saved as a secret its `secret_provider` is immutable (`preventEnvSecretProviderChange` in `internal/hooks/pb_hooks.go`) — must delete/recreate to switch backends. `internal/envvars/backend_check.go` pre-flight-blocks stack/job execution if a referenced backend is disabled, naming the provider and offending keys.
 - **OIDC / SSO** (`internal/oidc/collection.go`): PocketBase collection glue for OIDC client secret hydration; see README's OIDC env var table for the user-facing setup and the SSO role-override warning.
 - **Setup/bootstrap** (`internal/setup/service.go`): backs the `/setup` first-admin flow gated by `BOOTSTRAP_TOKEN`.
-- **Backup** (`internal/backup/`): wraps `core.App.CreateBackup`/`RestoreBackup` behind wireops RBAC (`GET/POST/DELETE /api/custom/backups`, `POST /api/custom/backups/upload` gated to a real PocketBase superuser, `POST /api/custom/backups/{key}/restore`). The built-in archive covers `PB_DATA_DIR` (default `DATA_DIR/pb_data`), not its default `DATA_DIR/repos` and `DATA_DIR/stacks` siblings; those Git working copies and rendered artifacts are recreated later or require a separate full-data snapshot. PocketBase always manages *local-disk* backups only; optional off-host mirroring is the `"s3"` `internal/integrations` entry (Category "Storage Backend", config/credentials in the `integrations` collection like Vault/Infisical) — `app.OnBackupCreate()` uploads each new local backup via `internal/backup/remote` (a provider-agnostic `Storage`/`KeyManager` registry, S3-only today) as a **replica**, not a move: the local copy is never deleted by mirroring. `List` merges local disk with the remote listing, flagging each backup `Remote` if it also exists there (`Info.Remote`); `Delete` removes both copies; `Restore` prefers the local copy and only re-downloads from remote if it's missing locally. Content is AES-256-GCM-encrypted before upload by default (SECRET_KEY-derived key, or an AWS KMS-wrapped data key if configured). Mirror attempts (once remote storage is actually enabled) are audited (`backup.mirror` in `audit_logs`) and failures notify via `notify.BackupMirrorError`.
+- **Backup** (`internal/backup/`): wraps `core.App.CreateBackup`/`RestoreBackup` behind wireops RBAC (`GET/POST/DELETE /api/custom/backups`, `POST /api/custom/backups/upload` gated to a real PocketBase superuser, `POST /api/custom/backups/{key}/restore`). The built-in archive covers `PB_DATA_DIR` (default `DATA_DIR/pb_data`), not its default `DATA_DIR/repos` and `DATA_DIR/stacks` siblings; those Git working copies and rendered artifacts are recreated later or require a separate full-data snapshot. PocketBase always manages *local-disk* backups only; optional off-host mirroring is the `"s3"` `internal/integrations` entry (Category "Storage Backend", config/credentials in the `integrations` collection like Vault/Infisical) — `app.OnBackupCreate()` uploads each new local backup via `internal/backup/remote` (a provider-agnostic `Storage`/`KeyManager` registry, S3-only today) as a **replica**, not a move: the local copy is never deleted by mirroring. `List` merges local disk with the remote listing, flagging each backup `Remote` if it also exists there (`Info.Remote`); `Delete` removes both copies; `Restore` prefers the local copy and only re-downloads from remote if it's missing locally. Content is AES-256-GCM-encrypted before upload by default (SECRET_KEY-derived key, or an AWS KMS-wrapped data key if configured). Mirror attempts (once remote storage is actually enabled) are audited (`backup.mirror` in `audit_logs`) and failures notify via `notify.BackupMirrorError`. Scheduled copies rotate independently on local disk and S3 using the same configured count. A successful scheduled mirror is required before remote rotation.
 
 ---
 

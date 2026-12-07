@@ -212,7 +212,19 @@ describe('settings/identity invite actions', () => {
     fetchMock
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({ api_key: 'issued-key' }) })
       .mockResolvedValueOnce({ ok: true, json: () => Promise.resolve([]) })
-    await (wrapper.vm as any).issueApiKey(account)
+    const expiration = '2099-01-01T12:00'
+    ;(wrapper.vm as any).beginIssueApiKey(account)
+    expect((wrapper.vm as any).showIssueKeyModal).toBe(true)
+    ;(wrapper.vm as any).keyExpiration = expiration
+    await (wrapper.vm as any).issueApiKey()
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://wireops.test/api/custom/service-accounts/service-1/keys',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ expires_at: new Date(expiration).toISOString() }),
+      }),
+    )
+    expect((wrapper.vm as any).showIssueKeyModal).toBe(false)
     expect((wrapper.vm as any).createdApiKey).toBe('issued-key')
     expect(toastAdd).toHaveBeenCalledWith({ title: 'API key issued', color: 'success' })
 

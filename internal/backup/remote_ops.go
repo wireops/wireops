@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/filesystem"
@@ -105,6 +108,72 @@ func MirrorLocalBackupToRemote(ctx context.Context, app core.App, name string) (
 		return true, fmt.Errorf("failed to mirror backup %q to remote storage: %w", name, err)
 	}
 	return true, nil
+}
+
+// PruneRemoteScheduledBackups applies the automatic backup count to the S3
+// replica after a successful scheduled mirror. PocketBase rotates local backups.
+func PruneRemoteScheduledBackups(ctx context.Context, app core.App, createdKey string) error {
+	keep := app.Settings().Backups.CronMaxKeep
+	if keep <= 0 || !isScheduledBackupKey(createdKey) {
+		return nil
+	}
+
+	storage, err := buildRemoteStorage(app)
+	if err != nil {
+		return err
+	}
+	defer storage.Close()
+
+	objects, err := storage.List(ctx)
+	if err != nil {
+		return err
+	}
+	old := make([]remote.Info, 0, len(objects))
+	found := false
+	for _, object := range objects {
+		if object.Key == createdKey {
+			found = true
+		} else if isScheduledBackupKey(object.Key) {
+			old = append(old, object)
+		}
+	}
+	if !found {
+		return fmt.Errorf("new scheduled backup %q is missing from the remote listing", createdKey)
+	}
+	sort.Slice(old, func(i, j int) bool {
+		if old[i].Modified.Equal(old[j].Modified) {
+			return old[i].Key > old[j].Key
+		}
+		return old[i].Modified.After(old[j].Modified)
+	})
+
+	var errs []error
+	for _, object := range old[min(keep-1, len(old)):] {
+		if err := deleteScheduledReplica(ctx, app, storage, object.Key); err != nil {
+			errs = append(errs, fmt.Errorf("delete scheduled backup replica %q: %w", object.Key, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func isScheduledBackupKey(key string) bool {
+	// PocketBase names automatic archives @auto_pb_backup_<app>_<UTC timestamp>.zip.
+	if !strings.HasPrefix(key, "@auto_pb_backup_") || !strings.HasSuffix(key, ".zip") || safepath.ValidateBackupKey(key) != nil {
+		return false
+	}
+	base := strings.TrimSuffix(key, ".zip")
+	_, err := time.Parse("20060102150405", base[strings.LastIndexByte(base, '_')+1:])
+	return err == nil
+}
+
+func deleteScheduledReplica(ctx context.Context, app core.App, storage remote.Storage, key string) error {
+	restoreMu.Lock()
+	defer restoreMu.Unlock()
+
+	if active, _ := app.Store().Get(core.StoreKeyActiveBackup).(string); active == key || pendingRestoreKeys[key] > 0 {
+		return nil
+	}
+	return storage.Delete(ctx, key)
 }
 
 // downloadRemoteToLocal fetches key from remote storage into fsys (the

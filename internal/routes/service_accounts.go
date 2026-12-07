@@ -2,6 +2,7 @@ package routes
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +14,20 @@ import (
 	wireauth "github.com/wireops/wireops/internal/auth"
 	"github.com/wireops/wireops/internal/rbac"
 )
+
+func parseAPIKeyExpiration(value string) (time.Time, error) {
+	if strings.TrimSpace(value) == "" {
+		return time.Time{}, nil
+	}
+	expiration, err := time.Parse(time.RFC3339, strings.TrimSpace(value))
+	if err != nil {
+		return time.Time{}, errors.New("expires_at must be RFC3339")
+	}
+	if !expiration.After(time.Now()) {
+		return time.Time{}, errors.New("expires_at must be in the future")
+	}
+	return expiration, nil
+}
 
 func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core.App) {
 	r.GET("/api/custom/service-accounts", func(e *core.RequestEvent) error {
@@ -63,6 +78,7 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 			Description string `json:"description"`
 			Role        string `json:"role"`
 			Enabled     *bool  `json:"enabled"`
+			ExpiresAt   string `json:"expires_at"`
 		}
 		if err := json.NewDecoder(e.Request.Body).Decode(&body); err != nil {
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid body"})
@@ -87,6 +103,10 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 		if !enabled {
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "keys cannot be generated for disabled service accounts"})
 		}
+		expiration, err := parseAPIKeyExpiration(body.ExpiresAt)
+		if err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
+		}
 
 		key, err := wireauth.GenerateAPIKey()
 		if err != nil {
@@ -109,6 +129,7 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 		rec.Set("key_hash", keyHash)
 		rec.Set("key_prefix", wireauth.APIKeyPrefix(key))
 		rec.Set("key_revoked", false)
+		rec.Set("key_expires_at", expiration)
 		rec.Set("key_last_used_at", nil)
 		if e.Auth != nil && e.Auth.Collection() != nil && e.Auth.Collection().Name == "users" {
 			rec.Set("created_by", e.Auth.Id)
@@ -125,6 +146,7 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 				"key_prefix":      rec.GetString("key_prefix"),
 			},
 		})
+		e.Response.Header().Set("Cache-Control", "no-store")
 		return e.JSON(http.StatusCreated, map[string]any{
 			"id":          rec.Id,
 			"name":        rec.GetString("name"),
@@ -200,10 +222,14 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 			return e.JSON(http.StatusNotFound, map[string]string{"error": "service account not found"})
 		}
 		var body struct {
-			ExpiresAt *string `json:"expires_at"`
+			ExpiresAt string `json:"expires_at"`
 		}
 		if err := json.NewDecoder(e.Request.Body).Decode(&body); err != nil && err.Error() != "EOF" {
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		}
+		expiration, err := parseAPIKeyExpiration(body.ExpiresAt)
+		if err != nil {
+			return e.JSON(http.StatusBadRequest, map[string]string{"error": err.Error()})
 		}
 
 		key, err := wireauth.GenerateAPIKey()
@@ -219,15 +245,7 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 		account.Set("key_prefix", wireauth.APIKeyPrefix(key))
 		account.Set("key_revoked", false)
 		account.Set("key_last_used_at", nil)
-		if body.ExpiresAt != nil && strings.TrimSpace(*body.ExpiresAt) != "" {
-			parsed, err := time.Parse(time.RFC3339, strings.TrimSpace(*body.ExpiresAt))
-			if err != nil {
-				return e.JSON(http.StatusBadRequest, map[string]string{"error": "expires_at must be RFC3339"})
-			}
-			account.Set("key_expires_at", parsed)
-		} else {
-			account.Set("key_expires_at", nil)
-		}
+		account.Set("key_expires_at", expiration)
 		if err := app.Save(account); err != nil {
 			return e.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}
@@ -240,6 +258,7 @@ func RegisterServiceAccountRoutes(r *router.Router[*core.RequestEvent], app core
 				"key_prefix":      account.GetString("key_prefix"),
 			},
 		})
+		e.Response.Header().Set("Cache-Control", "no-store")
 		return e.JSON(http.StatusCreated, map[string]any{
 			"id":         account.Id,
 			"api_key":    key,

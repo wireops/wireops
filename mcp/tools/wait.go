@@ -23,10 +23,8 @@ const (
 // reconciler writes one row per reconcile, so the row reaching one of these is
 // the signal that the deploy is over.
 //
-// These are exactly the values the collection allows (pb_migrations 01, 40 and
-// 43) minus the ones that mean "still going": "running", "queued" (the worker
-// was offline and the reconcile will resume on reconnect) and "waiting_jobs"
-// (paused until in-flight job runs on the repository finish). "noop" matters
+// Running states and queue lifecycle events are excluded because they do not
+// describe a finished execution. "noop" matters
 // most in practice — it is what a sync whose rendered output did not change
 // ends as, i.e. the normal outcome of deploy_stack when git has not moved.
 var terminalSyncStatuses = map[string]bool{

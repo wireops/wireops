@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
+	"net/url"
 	"testing"
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 
+	"github.com/wireops/wireops/internal/auth"
 	"github.com/wireops/wireops/internal/rbac"
 )
 
@@ -116,8 +117,20 @@ func TestCreateInviteDelivery(t *testing.T) {
 				t.Fatalf("unexpected response: %#v", response)
 			}
 			if tt.expectsLink {
-				if !strings.Contains(response.InviteURL, "/invite?token=") || !strings.HasSuffix(response.InviteURL, invites[0].GetString("token")) {
-					t.Fatalf("invite URL does not include the saved token: %q", response.InviteURL)
+				link, err := url.Parse(response.InviteURL)
+				if err != nil || link.Path != "/invite" {
+					t.Fatalf("unexpected invite URL: %q", response.InviteURL)
+				}
+				token := link.Query().Get("token")
+				if token == "" || invites[0].GetString("token") != auth.HashInviteToken(token) {
+					t.Fatal("stored invite does not match the hash of the delivered token")
+				}
+				req := httptest.NewRequest(http.MethodGet, response.InviteURL, nil)
+				res := httptest.NewRecorder()
+				if err := handleValidateInvite(app)(&core.RequestEvent{
+					App: app, Event: router.Event{Request: req, Response: res},
+				}); err != nil || res.Code != http.StatusOK {
+					t.Fatalf("delivered invite could not be validated: status=%d err=%v", res.Code, err)
 				}
 			} else if response.InviteURL != "" {
 				t.Fatalf("email delivery must not return an invite URL: %q", response.InviteURL)

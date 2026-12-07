@@ -145,6 +145,15 @@ func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger
 	}
 	defer mu.Unlock()
 
+	err := r.reconcileStackLocked(ctx, stackID, trigger, queueTotal)
+	if errors.Is(err, errReconcileDeferred) {
+		return nil
+	}
+	return err
+}
+
+func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger string, queueTotal int) error {
+
 	stack, err := r.app.FindRecordById("stacks", stackID)
 	if err != nil {
 		return fmt.Errorf("stack not found: %w", err)
@@ -250,13 +259,13 @@ func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger
 					return err
 				}
 			}
-			return nil
+			return errReconcileDeferred
 		}
 		// Worker offline but no changes and it's a cron, just skip quietly.
 		if err := r.saveRecordStatus(stack, "stacks", prevStatus, "restore status after offline cron skip"); err != nil {
 			return err
 		}
-		return nil
+		return errReconcileDeferred
 	}
 
 	// Worker is online. Fetch the currently running commit SHA from the worker.
@@ -1549,7 +1558,7 @@ func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, st
 				return err
 			}
 		}
-		return nil
+		return errReconcileDeferred
 	}
 
 	prevStatus := effectivePrevStatus(stack)
@@ -1821,46 +1830,8 @@ func sha256bytes(data []byte) []byte {
 	return h.Sum(nil)
 }
 
-func (r *Reconciler) queuePendingReconcile(stackID, trigger, commitSHA string) error {
-	col, err := r.app.FindCollectionByNameOrId("stack_pending_reconciles")
-	if err != nil {
-		return fmt.Errorf("queue pending reconcile stack=%s trigger=%s: %w", stackID, trigger, err)
-	}
-
-	// Delete any existing pending reconcile for this stack to avoid duplicates
-	existing, err := r.app.FindAllRecords("stack_pending_reconciles", dbx.HashExp{"stack": stackID})
-	if err != nil {
-		return fmt.Errorf("queue pending reconcile stack=%s trigger=%s list existing: %w", stackID, trigger, err)
-	}
-	for _, rec := range existing {
-		if err := r.app.Delete(rec); err != nil {
-			return fmt.Errorf("queue pending reconcile stack=%s trigger=%s delete existing=%s: %w", stackID, trigger, rec.Id, err)
-		}
-	}
-
-	record := core.NewRecord(col)
-	record.Set("stack", stackID)
-	record.Set("trigger", trigger)
-	record.Set("commit_sha", commitSHA)
-
-	if err := r.app.Save(record); err != nil {
-		return fmt.Errorf("queue pending reconcile stack=%s trigger=%s save: %w", stackID, trigger, err)
-	}
-
-	queueLog, err := r.createSyncLog(stackID, "queue", commitSHA, "Added to offline queue (original trigger: "+trigger+")")
-	if err != nil {
-		return err
-	}
-	if err := r.updateSyncLog(queueLog.Id, "queued", "Worker is offline. Sync will proceed when worker reconnects.", 0); err != nil {
-		return err
-	}
-	return nil
-}
-
-// inspectStack asks the worker which revision(s) the stack's containers are
-// running. A zero result means the worker could not be reached, refused, or
-// had nothing to report — every caller reads that as "cannot tell" rather than
-// as an answer.
+// inspectStack asks the worker which revisions the stack's containers are
+// running. A zero result means the worker could not report the revision.
 func (r *Reconciler) inspectStack(ctx context.Context, workerID, stackID string) protocol.InspectResult {
 	result, err := r.dispatcher.Dispatch(ctx, workerID, protocol.InspectCommand{
 		CommandID: "inspect-" + stackID + "-" + fmt.Sprint(time.Now().UnixNano()),

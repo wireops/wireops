@@ -129,7 +129,7 @@ func authenticateAPIKey(app core.App, raw string) (*core.Record, *core.Record, b
 		return nil, nil, false, nil
 	}
 	expiresAt := accountRecord.GetDateTime("key_expires_at")
-	if !expiresAt.IsZero() && expiresAt.Time().Before(time.Now()) {
+	if !expiresAt.IsZero() && !expiresAt.Time().After(time.Now()) {
 		return nil, nil, false, nil
 	}
 	return accountRecord, accountRecord, true, nil

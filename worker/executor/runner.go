@@ -754,7 +754,7 @@ func RunJob(ctx context.Context, cmd protocol.RunJobCommand) protocol.JobComplet
 	}
 	defer cleanupAuth()
 
-	timeout := 10 * time.Minute
+	timeout := protocol.DefaultJobTimeout
 	if cmd.TimeoutSeconds > 0 {
 		timeout = time.Duration(cmd.TimeoutSeconds) * time.Second
 	}

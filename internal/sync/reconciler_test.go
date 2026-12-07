@@ -122,6 +122,22 @@ func TestQueuePendingReconcilePersistsRecordAndQueuedLog(t *testing.T) {
 	if got := logs[0].GetString("status"); got != "queued" {
 		t.Fatalf("sync log status = %q, want queued", got)
 	}
+	if got := pending[0].GetString("sync_log"); got != logs[0].Id {
+		t.Fatalf("pending link = %q, want %q", got, logs[0].Id)
+	}
+	if err := r.queuePendingReconcile(stack.Id, "manual", "abc123"); err != nil {
+		t.Fatal(err)
+	}
+	if same, err := pendingReconciles(app, stack.Id); err != nil || len(same) != 1 || same[0].Id != pending[0].Id {
+		t.Fatal("identical enqueues must reuse the live record")
+	}
+	if err := r.queuePendingReconcile(stack.Id, "manual", "def456"); err != nil {
+		t.Fatal(err)
+	}
+	superseded, err := app.FindRecordById("sync_logs", logs[0].Id)
+	if err != nil || superseded.GetString("status") != "queue_superseded" {
+		t.Fatalf("previous queue entry was not closed: %v", err)
+	}
 }
 
 func TestLogNoopSyncPersistsNoopStatus(t *testing.T) {
@@ -437,6 +453,7 @@ func newReconcilerPhase1TestApp(t *testing.T) (*tests.TestApp, *core.Record) {
 	stacks.Fields.Add(&core.DateField{Name: "last_error_at"})
 	stacks.Fields.Add(&core.TextField{Name: "last_error_commit"})
 	stacks.Fields.Add(&core.NumberField{Name: "deployed_version"})
+	stacks.Fields.Add(&core.NumberField{Name: "current_version"})
 	stacks.Fields.Add(&core.TextField{Name: "deployed_commit"})
 	stacks.Fields.Add(&core.TextField{Name: "deployed_checksum"})
 	stacks.Fields.Add(&core.DateField{Name: "deployed_at"})
@@ -448,17 +465,21 @@ func newReconcilerPhase1TestApp(t *testing.T) (*tests.TestApp, *core.Record) {
 	syncLogs := core.NewBaseCollection("sync_logs")
 	syncLogs.Fields.Add(&core.RelationField{Name: "stack", CollectionId: stacks.Id, Required: true, MaxSelect: 1})
 	syncLogs.Fields.Add(&core.SelectField{Name: "trigger", Values: []string{"cron", "webhook", "manual", "redeploy", "rollback", "transfer", "queue"}})
-	syncLogs.Fields.Add(&core.SelectField{Name: "status", Values: []string{"running", "success", "error", "queued", "noop"}})
+	syncLogs.Fields.Add(&core.SelectField{Name: "status", Values: []string{
+		"running", "success", "error", "degraded", "queued", "noop", "waiting_jobs", "queue_resumed", "queue_superseded",
+	}})
 	syncLogs.Fields.Add(&core.TextField{Name: "commit_sha"})
 	syncLogs.Fields.Add(&core.TextField{Name: "commit_message"})
 	syncLogs.Fields.Add(&core.TextField{Name: "output"})
 	syncLogs.Fields.Add(&core.NumberField{Name: "duration_ms"})
+	syncLogs.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true})
+	syncLogs.Fields.Add(&core.AutodateField{Name: "updated", OnCreate: true, OnUpdate: true})
 	if err := app.Save(syncLogs); err != nil {
 		t.Fatalf("failed to create sync_logs collection: %v", err)
 	}
 
 	phases := core.NewBaseCollection("sync_log_phases")
-	phases.Fields.Add(&core.RelationField{Name: "sync_log", CollectionId: syncLogs.Id, Required: true, MaxSelect: 1})
+	phases.Fields.Add(&core.RelationField{Name: "sync_log", CollectionId: syncLogs.Id, Required: true, MaxSelect: 1, CascadeDelete: true})
 	phases.Fields.Add(&core.SelectField{Name: "phase", Required: true, MaxSelect: 1, Values: deployPhases})
 	phases.Fields.Add(&core.SelectField{Name: "status", Required: true, MaxSelect: 1, Values: []string{"running", "success", "error", "skipped"}})
 	phases.Fields.Add(&core.DateField{Name: "started_at", Required: true})
@@ -479,6 +500,7 @@ func newReconcilerPhase1TestApp(t *testing.T) (*tests.TestApp, *core.Record) {
 
 	pending := core.NewBaseCollection("stack_pending_reconciles")
 	pending.Fields.Add(&core.RelationField{Name: "stack", CollectionId: stacks.Id, Required: true, MaxSelect: 1})
+	pending.Fields.Add(&core.RelationField{Name: "sync_log", CollectionId: syncLogs.Id, MaxSelect: 1})
 	pending.Fields.Add(&core.SelectField{Name: "trigger", Values: []string{"cron", "webhook", "manual", "queue"}})
 	pending.Fields.Add(&core.TextField{Name: "commit_sha"})
 	pending.Fields.Add(&core.AutodateField{Name: "created", OnCreate: true})

@@ -2,8 +2,48 @@ package backup
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
+
+func TestPruneRemoteScheduledBackupsKeepsManualAndReservedCopies(t *testing.T) {
+	app := newS3TestApp(t)
+	server := newFakeS3Server()
+	defer server.Close()
+	saveS3Integration(t, app, true, fakeS3Config(t, server, "wireops-backups"))
+	app.Settings().Backups.CronMaxKeep = 1
+
+	const newest = "@auto_pb_backup_wireops_20261204030000.zip"
+	const old = "@auto_pb_backup_wireops_20261203030000.zip"
+	const reserved = "@auto_pb_backup_wireops_20261202030000.zip"
+	const manual = "manual.zip"
+	const likeAuto = "@auto_pb_backup_notes.zip"
+	for _, name := range []string{newest, old, reserved, manual, likeAuto} {
+		if err := PutRemote(t.Context(), app, name, strings.NewReader("test"), 4); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reservePendingRestoreKey(reserved)
+	defer releasePendingRestoreKey(reserved)
+
+	if err := PruneRemoteScheduledBackups(t.Context(), app, "@auto_pb_backup_wireops_20261205030000.zip"); err == nil {
+		t.Fatal("pruning requires the new replica to be visible")
+	}
+	if err := PruneRemoteScheduledBackups(t.Context(), app, newest); err != nil {
+		t.Fatal(err)
+	}
+	objects, err := List(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remaining := make(map[string]bool)
+	for _, info := range objects {
+		remaining[info.Key] = info.Remote
+	}
+	if remaining[old] || !remaining[newest] || !remaining[reserved] || !remaining[manual] || !remaining[likeAuto] {
+		t.Fatalf("unexpected remaining replicas: %v", remaining)
+	}
+}
 
 func TestReplicationKeepsLocalCopyAndFlagsRemoteInList(t *testing.T) {
 	app := newS3TestApp(t)

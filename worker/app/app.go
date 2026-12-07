@@ -244,6 +244,10 @@ func Run() {
 	}
 
 	shutdownCtx, shutdownCancel := context.WithCancel(context.Background())
+	defer shutdownCancel()
+	if err := transport.InitSpool(shutdownCtx, stackDir, workerToken); err != nil {
+		log.Fatalf("[worker] failed to initialize spool: %v", err)
+	}
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
 

@@ -2,17 +2,61 @@ package worker
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/pocketbase/dbx"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
+
+func TestPurgeExpiredCommandsKeepsUnfinishedHistory(t *testing.T) {
+	app := newWorkerTestApp(t)
+	svc := NewService(app)
+	cases := []struct {
+		id, status string
+		expiresAt  any
+		removed    bool
+	}{
+		{"old-success", "success", types.NowDateTime().AddDate(0, 0, -1), true},
+		{"old-error", "error", types.NowDateTime().AddDate(0, 0, -1), true},
+		{"old-timeout", "timed_out", types.NowDateTime().AddDate(0, 0, -1), true},
+		{"old-cancelled", "cancelled", types.NowDateTime().AddDate(0, 0, -1), true},
+		{"queued", "queued", types.NowDateTime().AddDate(0, 0, -1), false},
+		{"dispatched", "dispatched", types.NowDateTime().AddDate(0, 0, -1), false},
+		{"acked", "acked", types.NowDateTime().AddDate(0, 0, -1), false},
+		{"legacy", "success", "", false},
+		{"fresh", "success", types.NowDateTime().AddDate(0, 0, 1), false},
+	}
+	for _, tc := range cases {
+		rec, err := svc.LogCommandDispatch(t.Context(), "worker-1", tc.id, tc.id, tc.id, "deploy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec.Set("status", tc.status)
+		rec.Set("expires_at", tc.expiresAt)
+		if err := app.Save(rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := svc.PurgeExpiredCommands(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		_, err := app.FindFirstRecordByData("worker_commands", "command_id", tc.id)
+		if tc.removed && !errors.Is(err, sql.ErrNoRows) || !tc.removed && err != nil {
+			t.Fatalf("%s: want removed=%t, got %v", tc.id, tc.removed, err)
+		}
+	}
+}
 
 func TestLogCommandDispatchSetsDurableFields(t *testing.T) {
 	app := newWorkerTestApp(t)
 	svc := NewService(app)
 
-	rec, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-1", "cmd-1", "msg-1", "deploy", map[string]string{"foo": "bar"})
+	rec, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-1", "cmd-1", "msg-1", "deploy")
 	if err != nil {
 		t.Fatalf("LogCommandDispatch failed: %v", err)
 	}
@@ -33,7 +77,7 @@ func TestLogCommandDispatchSetsDurableFields(t *testing.T) {
 	// Redispatching the same CommandID (e.g. after a reconnect) must bump
 	// attempt_count instead of resetting it, so operators can see how many
 	// times a command had to be redelivered.
-	rec2, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-1", "cmd-1", "msg-2", "deploy", nil)
+	rec2, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-1", "cmd-1", "msg-2", "deploy")
 	if err != nil {
 		t.Fatalf("second LogCommandDispatch failed: %v", err)
 	}
@@ -50,7 +94,7 @@ func TestLogCommandQueuedThenDispatch(t *testing.T) {
 	svc := NewService(app)
 
 	next := time.Now().Add(5 * time.Second)
-	rec, err := svc.LogCommandQueued(context.Background(), "worker-1", "cmd-queued-1", "cmd-queued-1", "deploy", nil, next)
+	rec, err := svc.LogCommandQueued(context.Background(), "worker-1", "cmd-queued-1", "cmd-queued-1", "deploy", next)
 	if err != nil {
 		t.Fatalf("LogCommandQueued failed: %v", err)
 	}
@@ -60,7 +104,7 @@ func TestLogCommandQueuedThenDispatch(t *testing.T) {
 
 	// A worker coming online should transition the same command_id record
 	// from queued straight to dispatched, not create a duplicate row.
-	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-queued-1", "cmd-queued-1", "msg-1", "deploy", nil); err != nil {
+	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-queued-1", "cmd-queued-1", "msg-1", "deploy"); err != nil {
 		t.Fatalf("LogCommandDispatch after queue failed: %v", err)
 	}
 
@@ -85,7 +129,7 @@ func TestLogCommandAckIsNoopForUnknownOrTerminalCommand(t *testing.T) {
 		t.Fatalf("LogCommandAck for unknown message should be a no-op, got error: %v", err)
 	}
 
-	rec, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-ack-1", "cmd-ack-1", "msg-ack-1", "deploy", nil)
+	rec, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-ack-1", "cmd-ack-1", "msg-ack-1", "deploy")
 	if err != nil {
 		t.Fatalf("LogCommandDispatch failed: %v", err)
 	}
@@ -106,7 +150,7 @@ func TestLogCommandAckIsNoopForUnknownOrTerminalCommand(t *testing.T) {
 
 	// Once the command reaches a terminal state, a late/duplicate ack must
 	// not regress the status back to 'acked'.
-	if err := svc.LogCommandFinish("cmd-ack-1", "success", nil, 10); err != nil {
+	if err := svc.LogCommandFinish("cmd-ack-1", "success", 10); err != nil {
 		t.Fatalf("LogCommandFinish failed: %v", err)
 	}
 	if err := svc.LogCommandAck("msg-ack-1"); err != nil {
@@ -125,17 +169,17 @@ func TestPendingCommandsForWorkerOrderedOldestFirst(t *testing.T) {
 	app := newWorkerTestApp(t)
 	svc := NewService(app)
 
-	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-a", "cmd-a", "msg-a", "deploy", nil); err != nil {
+	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-a", "cmd-a", "msg-a", "deploy"); err != nil {
 		t.Fatalf("dispatch cmd-a failed: %v", err)
 	}
-	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-b", "cmd-b", "msg-b", "teardown", nil); err != nil {
+	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-b", "cmd-b", "msg-b", "teardown"); err != nil {
 		t.Fatalf("dispatch cmd-b failed: %v", err)
 	}
 	// A finished command should not show up as pending.
-	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-c", "cmd-c", "msg-c", "deploy", nil); err != nil {
+	if _, err := svc.LogCommandDispatch(context.Background(), "worker-1", "cmd-c", "cmd-c", "msg-c", "deploy"); err != nil {
 		t.Fatalf("dispatch cmd-c failed: %v", err)
 	}
-	if err := svc.LogCommandFinish("cmd-c", "success", nil, 5); err != nil {
+	if err := svc.LogCommandFinish("cmd-c", "success", 5); err != nil {
 		t.Fatalf("finish cmd-c failed: %v", err)
 	}
 

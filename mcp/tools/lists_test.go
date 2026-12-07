@@ -221,16 +221,23 @@ func TestTTLCacheExpiresAndSweeps(t *testing.T) {
 	if _, ok := cache.get("stale"); ok {
 		t.Fatal("expected the entry to have expired")
 	}
+	cache.mu.Lock()
+	staleCount := len(cache.entries)
+	cache.mu.Unlock()
+	if staleCount != 0 {
+		t.Fatalf("expired entry stayed after a read: %d entries", staleCount)
+	}
 
 	// The next write sweeps what expired, so a long-lived process does not
 	// hold an entry for a credential that stopped calling.
+	cache.put("unused", map[string]interface{}{"role": "viewer"})
+	time.Sleep(20 * time.Millisecond)
 	cache.put("fresh", map[string]interface{}{"role": "operator"})
 	cache.mu.Lock()
-	_, stalePresent := cache.entries["stale"]
 	count := len(cache.entries)
 	cache.mu.Unlock()
-	if stalePresent || count != 1 {
-		t.Fatalf("expected the expired entry swept, got %d entries (stale present=%v)", count, stalePresent)
+	if count != 1 {
+		t.Fatalf("expected the expired entry swept, got %d entries", count)
 	}
 }
 

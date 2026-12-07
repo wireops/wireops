@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
 
 	"github.com/wireops/wireops/internal/config"
@@ -251,60 +252,40 @@ func (s *Scheduler) TriggerTransfer(stackID, targetWorkerID string, userID strin
 	})
 }
 
-// TriggerPendingReconciles finds any pending reconnects for the given worker and triggers
-// them, keeping only the most recent event per stack.
+// TriggerPendingReconciles schedules work for the reconnected worker. An
+// empty worker ID retries all eligible stacks, including work skipped while
+// a stack or the concurrency pool was busy.
 func (s *Scheduler) TriggerPendingReconciles(workerID string) {
-	ctx := s.rootCtx
+	ctx := contextutil.WithUserID(s.rootCtx, "system")
 	go s.safeRun(ctx, fmt.Sprintf("pending-reconciles[worker=%s]", workerID), func() error {
-		type pendingEvent struct {
-			Record  *core.Record
-			Trigger string
-			Created time.Time
+		var stacks []struct {
+			ID     string `db:"id"`
+			Worker string `db:"worker"`
 		}
-
-		records, err := s.app.FindAllRecords("stack_pending_reconciles")
-		if err != nil {
-			return fmt.Errorf("failed to fetch pending reconciles: %w", err)
+		if err := s.app.DB().NewQuery(`
+			SELECT s.id, s.worker FROM stacks s
+			WHERE ({:worker} = '' OR s.worker = {:worker}) AND s.status != 'paused'
+			  AND EXISTS (SELECT 1 FROM stack_pending_reconciles q WHERE q.stack = s.id)
+			ORDER BY (SELECT min(q.created) FROM stack_pending_reconciles q WHERE q.stack = s.id), s.id
+		`).Bind(dbx.Params{"worker": workerID}).WithContext(ctx).All(&stacks); err != nil {
+			return fmt.Errorf("list pending reconciles: %w", err)
 		}
-
-		stackEvents := make(map[string]pendingEvent)
-		for _, rec := range records {
-			stackID := rec.GetString("stack")
-			stackRec, err := s.app.FindRecordById("stacks", stackID)
-			if err != nil || stackRec.GetString("worker") != workerID {
+		for _, stack := range stacks {
+			if ctx.Err() != nil || s.reconciler.dispatcher == nil || !s.reconciler.dispatcher.IsConnected(stack.Worker) ||
+				s.reconciler.IsSyncing(stack.ID) {
 				continue
 			}
-
-			created := rec.GetDateTime("created").Time()
-			if existing, ok := stackEvents[stackID]; !ok || created.After(existing.Created) {
-				if ok {
-					if err := s.app.Delete(existing.Record); err != nil {
-						return fmt.Errorf("failed to delete superseded pending reconcile %s for stack %s: %w", existing.Record.Id, stackID, err)
-					}
-				}
-				stackEvents[stackID] = pendingEvent{
-					Record:  rec,
-					Trigger: rec.GetString("trigger"),
-					Created: created,
-				}
-			} else {
-				if err := s.app.Delete(rec); err != nil {
-					return fmt.Errorf("failed to delete stale pending reconcile %s for stack %s: %w", rec.Id, stackID, err)
-				}
+			select {
+			case s.syncSemaphore <- struct{}{}:
+				go func() {
+					defer func() { <-s.syncSemaphore }()
+					s.safeRun(ctx, "replay["+stack.ID+"]", func() error {
+						return s.reconciler.replayPendingReconcile(ctx, stack.ID, stack.Worker, len(stacks))
+					})
+				}()
+			default:
+				return nil
 			}
-		}
-
-		if len(stackEvents) > 0 {
-			log.Printf("[scheduler] found %d pending reconciles for worker %s", len(stackEvents), workerID)
-		}
-
-		queueTotal := len(stackEvents)
-		for stackID, event := range stackEvents {
-			log.Printf("[scheduler] triggering pending %s reconcile for stack %s upon worker %s reconnect (queue total: %d)", event.Trigger, stackID, workerID, queueTotal)
-			if err := s.app.Delete(event.Record); err != nil {
-				return fmt.Errorf("failed to delete pending reconcile %s for stack %s before dispatch: %w", event.Record.Id, stackID, err)
-			}
-			s.TriggerSync(stackID, event.Trigger, queueTotal, "system")
 		}
 		return nil
 	})

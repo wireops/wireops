@@ -2,6 +2,10 @@
 // communication between the wireops server (control plane) and remote workers.
 package protocol
 
+import "time"
+
+const DefaultJobTimeout = 10 * time.Minute
+
 const CapabilityProjectIdentityMigrationV1 = "project_identity_migration_v1"
 
 // CapabilityExecOneShotV1 marks a worker that handles MsgExec: a single

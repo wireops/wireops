@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { parseApiKeyExpiration } from '../utils/apiKeyExpiration'
 
 const emit = defineEmits<{
-  submit: [form: { name: string; description: string; role: string }]
+  submit: [form: { name: string; description: string; role: string; expires_at?: string }]
   cancel: []
 }>()
 
@@ -13,6 +14,8 @@ const form = ref({
 })
 
 const errors = ref({ name: '', description: '' })
+const expirationInput = ref('')
+const expirationError = ref('')
 
 const roleOptions = [
   { label: 'Viewer', value: 'viewer' },
@@ -22,6 +25,8 @@ const roleOptions = [
 function reset() {
   form.value = { name: '', description: '', role: 'viewer' }
   errors.value = { name: '', description: '' }
+  expirationInput.value = ''
+  expirationError.value = ''
 }
 
 function handleSubmit() {
@@ -30,7 +35,13 @@ function handleSubmit() {
     description: form.value.description.trim() ? '' : 'Description is required',
   }
   if (errors.value.name || errors.value.description) return
-  emit('submit', { ...form.value })
+  expirationError.value = ''
+  try {
+    const expiration = parseApiKeyExpiration(expirationInput.value)
+    emit('submit', expiration ? { ...form.value, expires_at: expiration } : { ...form.value })
+  } catch {
+    expirationError.value = 'Choose a future expiration date'
+  }
 }
 
 function handleCancel() {
@@ -64,6 +75,10 @@ defineExpose({ reset })
 
       <UFormField label="Role">
         <AppSelectInput v-model="form.role" :items="roleOptions" />
+      </UFormField>
+
+      <UFormField label="API key expiration" description="Optional. Uses your local time." :error="expirationError">
+        <AppTextInput v-model="expirationInput" type="datetime-local" />
       </UFormField>
 
       <div class="flex justify-end gap-2 pt-2">

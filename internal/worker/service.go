@@ -11,6 +11,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 	"github.com/wireops/wireops/internal/protocol"
 )
 
@@ -190,22 +191,29 @@ func (s *Service) RevokeTokensForWorker(workerID string) error {
 }
 
 func (s *Service) ExpireStagingTokens() error {
-	records, err := s.app.FindAllRecords("worker_tokens", dbx.HashExp{"status": TokenStatusStaging})
-	if err != nil {
-		return err
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	now := time.Now().UTC()
-	for _, record := range records {
-		if now.After(record.GetDateTime("expires_at").Time()) {
-			record.Set("status", TokenStatusExpired)
-			record.Set("last_used_at", now)
-			if err := s.app.Save(record); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	now := types.NowDateTime()
+	_, err := s.app.DB().NewQuery(`
+		UPDATE worker_tokens SET status = {:expired}, updated = {:now}
+		WHERE status = {:staging} AND expires_at != '' AND expires_at <= {:now}
+	`).Bind(dbx.Params{"expired": TokenStatusExpired, "staging": TokenStatusStaging, "now": now}).Execute()
+	return err
+}
+
+// PurgeInactiveTokens keeps linked credentials and leaves recently expired or
+// revoked enrollment tokens available for diagnosis.
+func (s *Service) PurgeInactiveTokens() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	cutoff := types.NowDateTime().AddDate(0, 0, -7)
+	_, err := s.app.DB().NewQuery(`
+		DELETE FROM worker_tokens
+		WHERE worker = '' AND status IN ({:expired}, {:revoked}) AND updated < {:cutoff}
+	`).Bind(dbx.Params{"expired": TokenStatusExpired, "revoked": TokenStatusRevoked, "cutoff": cutoff}).Execute()
+	return err
 }
 
 func (s *Service) findTokenRecordByHash(tokenHash string) (*core.Record, error) {
