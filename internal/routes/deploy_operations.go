@@ -10,6 +10,7 @@ import (
 
 	"github.com/pocketbase/pocketbase/core"
 
+	"github.com/wireops/wireops/internal/protocol"
 	"github.com/wireops/wireops/internal/rbac"
 	"github.com/wireops/wireops/internal/sync"
 )
@@ -59,6 +60,10 @@ func (rr routeRegistrar) getDeployOperation(e *core.RequestEvent) error {
 	if err := op.UnmarshalJSONField("health", &health); err != nil || health == nil {
 		health = map[string]any{"state": "unknown", "reason": "No Docker health observation was recorded for this operation.", "observed_at": nil}
 	}
+	var imageDigests protocol.ImageDigestObservation
+	if err := op.UnmarshalJSONField("image_digests", &imageDigests); err != nil || imageDigests.State == "" {
+		imageDigests = protocol.ImageDigestObservation{State: "unavailable", Reason: "No image digest observation was recorded for this operation."}
+	}
 	result := map[string]any{
 		"operation_id":      op.Id,
 		"stack_id":          op.GetString("stack"),
@@ -78,6 +83,7 @@ func (rr routeRegistrar) getDeployOperation(e *core.RequestEvent) error {
 		"started_at":        op.GetDateTime("started_at"),
 		"finished_at":       op.GetDateTime("finished_at"),
 		"health":            health,
+		"image_digests":     imageDigests,
 	}
 	if id := op.GetString("sync_log"); id != "" && rbac.Can(e, rbac.CapViewLogs) {
 		if entry, err := rr.app.FindRecordById("sync_logs", id); err == nil {

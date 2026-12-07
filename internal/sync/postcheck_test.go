@@ -293,7 +293,7 @@ func TestPostDeployCheckReturnsActiveWhenAllHealthyOnFirstTry(t *testing.T) {
 		},
 	}
 
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose), false)
 	if res.Status != "active" {
 		t.Fatalf("status = %q, want active; detail=%s", res.Status, res.Detail)
 	}
@@ -326,7 +326,7 @@ services:
 	// workDir's basename ("red") deliberately does NOT match the compose
 	// file's declared name ("pihole-red") -- mirroring stacks/pihole/red,
 	// whose workDir basename collided with stacks/jellyfin/red.
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/stacks/pihole/red", []byte(composeWithName))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/stacks/pihole/red", []byte(composeWithName), false)
 	if res.Status != "active" {
 		t.Fatalf("status = %q, want active; detail=%s", res.Status, res.Detail)
 	}
@@ -353,7 +353,7 @@ func TestPostDeployCheckFallsBackToWorkDirBasenameWhenComposeHasNoName(t *testin
 	}
 	r := &Reconciler{dispatcher: dispatcher}
 
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose), false)
 	if res.Status != "active" {
 		t.Fatalf("status = %q, want active; detail=%s", res.Status, res.Detail)
 	}
@@ -365,7 +365,7 @@ func TestPostDeployCheckFallsBackToWorkDirBasenameWhenComposeHasNoName(t *testin
 func TestPostDeployCheckSkipsWhenComposeUnparseable(t *testing.T) {
 	r := &Reconciler{dispatcher: &fakeDispatcher{connected: true}}
 
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte("not: [valid"))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte("not: [valid"), false)
 	if res.Status != "active" {
 		t.Fatalf("status = %q, want active (fallback when compose can't be parsed)", res.Status)
 	}
@@ -392,7 +392,7 @@ func TestPostDeployCheckFallsBackToActiveWhenStatusQueryFails(t *testing.T) {
 	}
 
 	start := time.Now()
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose), false)
 	if res.Status != "active" {
 		t.Fatalf("status = %q, want active (deploy itself already succeeded, only the status query failed)", res.Status)
 	}
@@ -426,7 +426,7 @@ func TestPostDeployCheckDegradedWhenOneServiceMissing(t *testing.T) {
 		},
 	}
 
-	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose))
+	res := r.postDeployCheck(context.Background(), "worker-1", "stack-1", "/tmp/workdir", []byte(testCompose), false)
 	if res.Status != "degraded" {
 		t.Fatalf("status = %q, want degraded; detail=%s", res.Status, res.Detail)
 	}

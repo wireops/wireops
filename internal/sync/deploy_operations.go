@@ -141,9 +141,12 @@ func recordDeployHealth(op *core.Record, check postCheckResult) {
 	if op == nil {
 		return
 	}
+	if check.ImageDigests != nil {
+		op.Set("image_digests", check.ImageDigests)
+	}
 	health := map[string]any{"state": "unknown", "reason": check.Detail, "observed_at": nil}
-	if !check.Skipped && !check.ObservedAt.IsZero() {
-		health["state"] = map[string]string{"active": "healthy", "degraded": "degraded", "error": "unhealthy"}[check.Status]
+	if check.HealthState != "" && !check.ObservedAt.IsZero() {
+		health["state"] = check.HealthState
 		health["observed_at"] = check.ObservedAt
 		delete(health, "reason")
 	}

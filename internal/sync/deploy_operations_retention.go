@@ -22,7 +22,8 @@ func retainDeployOperations(ctx context.Context, app core.App, stackID string, n
 	}
 	if err := app.DB().NewQuery(`
 		SELECT id, state, finished_at,
-		       COALESCE(length(CAST(error AS BLOB)), 0) + COALESCE(length(CAST(health AS BLOB)), 0) AS payload_bytes
+		       COALESCE(length(CAST(error AS BLOB)), 0) + COALESCE(length(CAST(health AS BLOB)), 0) +
+		       COALESCE(length(CAST(image_digests AS BLOB)), 0) AS payload_bytes
 		FROM deploy_operations
 		WHERE stack = {:stack}
 		ORDER BY queued_at DESC, id DESC

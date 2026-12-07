@@ -713,7 +713,7 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 	r.recordWorkerAckAndComposeUpPhases(pt, syncLog.Id, lastAttemptStart, composeUpMs)
 
 	_ = pt.start(constants.PhasePostCheck)
-	check := r.postDeployCheck(ctx, workerID, stackID, workDir, lastComposeContent)
+	check := r.postDeployCheck(ctx, workerID, stackID, workDir, lastComposeContent, op != nil)
 	recordDeployHealth(op, check)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
@@ -1014,7 +1014,7 @@ func (r *Reconciler) RollbackStack(ctx context.Context, stackID string, commitSH
 	}
 
 	_ = pt.start(constants.PhasePostCheck)
-	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeContent)
+	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeContent, false)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
 	if check.Status == "error" || check.Status == "degraded" {
@@ -1287,7 +1287,7 @@ func (r *Reconciler) ForceRedeployStack(ctx context.Context, stackID string, rec
 	r.recordWorkerAckAndComposeUpPhases(pt, cmdID, dispatchStart, composeUpMs)
 
 	_ = pt.start(constants.PhasePostCheck)
-	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeContent)
+	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeContent, false)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
 	if check.Status == "error" || check.Status == "degraded" {
@@ -1884,7 +1884,7 @@ func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, st
 	r.recordWorkerAckAndComposeUpPhases(pt, syncLog.Id, start, composeUpMs)
 
 	_ = pt.start(constants.PhasePostCheck)
-	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeBytes)
+	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeBytes, op != nil)
 	recordDeployHealth(op, check)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
@@ -3144,7 +3144,7 @@ func (r *Reconciler) TransferStack(ctx context.Context, stackID, targetWorkerID 
 	checkStatus := "active"
 	checkDetail := "post-check skipped: could not resolve work dir for status query"
 	if workDirErr == nil {
-		check := r.postDeployCheck(ctx, targetWorkerID, stackID, transferWorkDir, composeContent)
+		check := r.postDeployCheck(ctx, targetWorkerID, stackID, transferWorkDir, composeContent, false)
 		checkStatus = check.Status
 		checkDetail = check.Detail
 		postCheckStatus := constants.PhaseStatusSuccess

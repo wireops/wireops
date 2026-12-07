@@ -80,7 +80,7 @@ func (r *Reconciler) convergeAfterTimeout(ctx context.Context, workerID, stackID
 	checkCtx, cancel := freshTimeout(ctx, timeoutConvergeTimeout)
 	defer cancel()
 
-	check := r.postDeployCheck(checkCtx, workerID, stackID, workDir, composeContent)
+	check := r.postDeployCheck(checkCtx, workerID, stackID, workDir, composeContent, false)
 	if check.Skipped {
 		// Nothing was actually verified. The post-check reports "active" for
 		// its skip paths because the success path can fall back on compose

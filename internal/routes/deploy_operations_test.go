@@ -111,7 +111,17 @@ func (d *deployOperationDispatcher) Dispatch(ctx context.Context, _ string, cmd 
 			return protocol.CommandResult{}, ctx.Err()
 		}
 	case protocol.GetStatusCommand:
-		return protocol.CommandResult{Output: `[{"ServiceName":"web","Status":"running","Health":"healthy"}]`}, nil
+		result := protocol.CommandResult{Output: `[{"ServiceName":"web","Status":"running","Health":"healthy"}]`}
+		if len(cmd.(protocol.GetStatusCommand).ImageDigestServices) > 0 {
+			at := time.Now().UTC()
+			result.ImageDigests = &protocol.ImageDigestObservation{
+				State: "observed", ObservedAt: &at,
+				Services: []protocol.ServiceImageEvidence{{Service: "web", Images: []protocol.ContainerImageEvidence{
+					{ImageRef: "nginx:alpine", ImageID: "sha256:docker-id", RepoDigests: []string{"nginx@sha256:index-a", "nginx@sha256:index-b"}},
+				}}},
+			}
+		}
+		return result, nil
 	case protocol.InspectCommand:
 		return protocol.CommandResult{Output: `{}`}, nil
 	}
@@ -153,7 +163,7 @@ func TestDeployOperationReconcile(t *testing.T) {
 	if err := app.Save(repo); err != nil {
 		t.Fatal(err)
 	}
-	worker := createWorkerListTestWorker(t, app, "deploy-lifecycle", nil)
+	worker := createWorkerListTestWorker(t, app, "deploy-lifecycle", map[string]any{"capabilities": []string{protocol.CapabilityImageDigestV1}})
 	stack := createTestStackWithWebhookSecret(t, app, repo.Id, "")
 	stack.Set("worker", worker.Id)
 	stack.Set("compose_file", "compose.yml")
@@ -224,9 +234,28 @@ func TestDeployOperationReconcile(t *testing.T) {
 		t.Fatalf("success lacks Docker health: %+v, %v", health, err)
 	}
 
+	var digests protocol.ImageDigestObservation
+	if err := done.UnmarshalJSONField("image_digests", &digests); err != nil ||
+		digests.State != "observed" || digests.ObservedAt == nil || len(digests.Services) != 1 ||
+		len(digests.Services[0].Images) != 1 || len(digests.Services[0].Images[0].RepoDigests) != 2 {
+		t.Fatalf("success lacks digest evidence: %+v, %v", digests, err)
+	}
+
+	worker.Set("capabilities", []string{})
+	if err := app.Save(worker); err != nil {
+		t.Fatal(err)
+	}
+	legacySHA := writeCompose("services:\n  web:\n    image: nginx:stable\n", "legacy worker")
+	legacy := await(enqueue(legacySHA), "success")
+	<-d.entered
+	digests = protocol.ImageDigestObservation{}
+	if err := legacy.UnmarshalJSONField("image_digests", &digests); err != nil || digests.State != "unavailable" || !strings.Contains(digests.Reason, "image_digest_v1") {
+		t.Fatalf("legacy worker must provide a reason for missing digest evidence: %+v, %v", digests, err)
+	}
+
 	failureSHA := writeCompose("services: [\n", "broken")
 	failed := await(enqueue(failureSHA), "error")
-	if failed.GetString("deployed_commit") != sha || failed.GetString("observed_commit") != failureSHA ||
+	if failed.GetString("deployed_commit") != legacySHA || failed.GetString("observed_commit") != failureSHA ||
 		failed.GetString("sync_log") == "" || failed.GetString("error") == "" {
 		t.Fatalf("failed deploy lost the previous deployed commit or errors: %v", failed.PublicExport())
 	}

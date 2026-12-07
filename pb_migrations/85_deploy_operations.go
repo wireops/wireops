@@ -35,6 +35,7 @@ func init() {
 			&core.TextField{Name: "busy_sync_log_id", Max: 64},
 			&core.TextField{Name: "error", Max: 2048},
 			&core.JSONField{Name: "health"},
+			&core.JSONField{Name: "image_digests"},
 			&core.DateField{Name: "queued_at", Required: true},
 			&core.DateField{Name: "started_at"},
 			&core.DateField{Name: "finished_at"},

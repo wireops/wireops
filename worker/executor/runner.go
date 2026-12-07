@@ -450,7 +450,13 @@ func GetStatus(ctx context.Context, cmd protocol.GetStatusCommand) protocol.Comm
 	}
 
 	log.Printf("[executor] get_status done project=%s services=%d", cmd.ProjectName, len(statuses))
-	return protocol.CommandResult{CommandID: cmd.CommandID, Output: string(encoded)}
+	result := protocol.CommandResult{CommandID: cmd.CommandID, Output: string(encoded)}
+	if len(cmd.ImageDigestServices) > 0 && cmd.StackID != "" {
+		inspectCtx, cancel := context.WithTimeout(ctx, imageDigestInspectionTimeout)
+		defer cancel()
+		result.ImageDigests = observeStackImageDigests(inspectCtx, cli.Raw(), cmd, statuses)
+	}
+	return result
 }
 
 // StopContainer stops a container on the worker host after confirming it

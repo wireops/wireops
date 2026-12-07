@@ -24,6 +24,9 @@ const CapabilityResourceInventoryV1 = "resource_inventory_v1"
 // regex filtering before sending logs back to the server.
 const CapabilityContainerLogsFilterV1 = "container_logs_filter_v1"
 
+// CapabilityImageDigestV1 enables local image inspection during deploy post-checks.
+const CapabilityImageDigestV1 = "image_digest_v1"
+
 // MessageType identifies the type of a WebSocket message.
 type MessageType string
 
@@ -215,8 +218,9 @@ type CommandResult struct {
 	//
 	// Optional: an older worker omits both, which the server reads as "not a
 	// timeout" and handles exactly as it did before the fields existed.
-	TimedOut     bool   `json:"timed_out,omitempty"`
-	TimedOutStep string `json:"timed_out_step,omitempty"`
+	TimedOut     bool                    `json:"timed_out,omitempty"`
+	TimedOutStep string                  `json:"timed_out_step,omitempty"`
+	ImageDigests *ImageDigestObservation `json:"image_digests,omitempty"`
 }
 
 // ProbeCommand is sent from the server to a worker to check whether a compose
@@ -254,6 +258,8 @@ type GetStatusCommand struct {
 	CommandID   string `json:"command_id"`
 	StackID     string `json:"stack_id,omitempty"`
 	ProjectName string `json:"project_name"`
+	// A server only sets this for workers that advertise image_digest_v1.
+	ImageDigestServices []string `json:"image_digest_services,omitempty"`
 }
 
 // InspectCommand queries the worker for the currently running commit SHA

@@ -41,6 +41,7 @@ func TestStackRetentionPreviewAndApply(t *testing.T) {
 		&core.DateField{Name: "finished_at"},
 		&core.TextField{Name: "error"},
 		&core.JSONField{Name: "health"},
+		&core.JSONField{Name: "image_digests"},
 	)
 	if err := app.Save(operations); err != nil {
 		t.Fatal(err)
