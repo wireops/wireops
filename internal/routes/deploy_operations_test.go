@@ -1,0 +1,238 @@
+package routes
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/router"
+
+	"github.com/wireops/wireops/internal/protocol"
+	wiresync "github.com/wireops/wireops/internal/sync"
+)
+
+func TestDeployOperationRoutes(t *testing.T) {
+	app := newSetupTestApp(t)
+	operator := createTestUser(t, app, "operator-deploy@example.com", "password123", "operator")
+	viewer := createTestUser(t, app, "viewer-deploy@example.com", "password123", "viewer")
+	repo := createTestRepoWithBranch(t, app, "main")
+	worker := createWorkerListTestWorker(t, app, "deploy-test", nil)
+	stack := createTestStackWithWebhookSecret(t, app, repo.Id, "")
+	stack.Set("worker", worker.Id)
+	stack.Set("status", "paused")
+	if err := app.Save(stack); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatcher := &mapConnectedDispatcher{connected: map[string]bool{worker.Id: true}}
+	scheduler := wiresync.NewScheduler(app, dispatcher)
+	t.Cleanup(scheduler.Shutdown)
+	r := router.NewRouter(func(w http.ResponseWriter, req *http.Request) (*core.RequestEvent, router.EventCleanupFunc) {
+		actor := map[string]*core.Record{"viewer": viewer, "operator": operator}[req.Header.Get("Test-Role")]
+		return &core.RequestEvent{App: app, Auth: actor, Event: router.Event{Response: w, Request: req}}, nil
+	})
+	rr := routeRegistrar{r: r, app: app, scheduler: scheduler, workerSvc: dispatcher}
+	rr.registerStackTriggerRoutes()
+	mux, err := r.BuildMux()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(method, path, body, role string, status int) map[string]any {
+		t.Helper()
+		response := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Test-Role", role)
+		mux.ServeHTTP(response, req)
+		if response.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, response.Code, status, response.Body)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	path := "/api/custom/stacks/" + stack.Id + "/sync"
+	call(http.MethodPost, path, "", "viewer", http.StatusForbidden)
+	call(http.MethodPost, path, `{"expected_commit":"abc"}`, "operator", http.StatusBadRequest)
+	call(http.MethodPost, path, `{} {}`, "operator", http.StatusBadRequest)
+	triggered := call(http.MethodPost, path, "", "operator", http.StatusOK)
+	id, ok := triggered["operation_id"].(string)
+	if !ok || id == "" || triggered["status"] != "triggered" {
+		t.Fatalf("invalid trigger receipt: %v", triggered)
+	}
+	readPath := "/api/custom/deploy-operations/" + id
+	call(http.MethodGet, readPath, "", "", http.StatusUnauthorized)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		operation := call(http.MethodGet, readPath, "", "viewer", http.StatusOK)
+		if operation["state"] == "noop" {
+			if operation["operation_id"] != id || operation["stack_id"] != stack.Id ||
+				operation["requested_by"] != operator.Id || operation["stack_status"] != "paused" ||
+				operation["busy_sync_log_id"] != "" || operation["sync_log_id"] != "" {
+				t.Fatalf("invalid noop receipt: %v", operation)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("operation did not finish: %v", operation)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+type deployOperationDispatcher struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (d *deployOperationDispatcher) IsConnected(string) bool { return true }
+
+func (d *deployOperationDispatcher) Dispatch(ctx context.Context, _ string, cmd any) (protocol.CommandResult, error) {
+	switch cmd.(type) {
+	case protocol.DeployCommand:
+		select {
+		case d.entered <- struct{}{}:
+		case <-ctx.Done():
+			return protocol.CommandResult{}, ctx.Err()
+		}
+		select {
+		case <-d.release:
+		case <-ctx.Done():
+			return protocol.CommandResult{}, ctx.Err()
+		}
+	case protocol.GetStatusCommand:
+		return protocol.CommandResult{Output: `[{"ServiceName":"web","Status":"running","Health":"healthy"}]`}, nil
+	case protocol.InspectCommand:
+		return protocol.CommandResult{Output: `{}`}, nil
+	}
+	return protocol.CommandResult{}, nil
+}
+
+func TestDeployOperationReconcile(t *testing.T) {
+	if err := exec.Command("docker", "compose", "version").Run(); err != nil {
+		t.Skip("Docker Compose CLI is required to render the test revision")
+	}
+	app := newSetupTestApp(t)
+	t.Setenv("REPOS_WORKSPACE", t.TempDir())
+	t.Setenv("STACKS_STORAGE_PATH", t.TempDir())
+
+	remote := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = remote
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	git("init", "--quiet", "-b", "main")
+	writeCompose := func(content, title string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(remote, "compose.yml"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		git("add", "compose.yml")
+		git("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "--quiet", "-m", title)
+		return git("rev-parse", "HEAD")
+	}
+	sha := writeCompose("services:\n  web:\n    image: nginx:alpine\n", "working")
+	repo := createTestRepoWithBranch(t, app, "main")
+	repo.Set("git_url", remote)
+	if err := app.Save(repo); err != nil {
+		t.Fatal(err)
+	}
+	worker := createWorkerListTestWorker(t, app, "deploy-lifecycle", nil)
+	stack := createTestStackWithWebhookSecret(t, app, repo.Id, "")
+	stack.Set("worker", worker.Id)
+	stack.Set("compose_file", "compose.yml")
+	stack.Set("status", "active")
+	if err := app.Save(stack); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &deployOperationDispatcher{entered: make(chan struct{}, 2), release: make(chan struct{})}
+	t.Setenv("MAX_CONCURRENT_SYNCS", "2")
+	scheduler := wiresync.NewScheduler(app, d)
+	t.Cleanup(scheduler.Shutdown)
+
+	enqueue := func(expected string) string {
+		t.Helper()
+		id, err := scheduler.EnqueueDeployOperation(stack.Id, "operator", expected)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	await := func(id, state string) *core.Record {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			op, err := app.FindRecordById(wiresync.DeployOperationsCollection, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if op.GetString("state") == state {
+				return op
+			}
+			if !op.GetDateTime("finished_at").IsZero() || time.Now().After(deadline) {
+				t.Fatalf("operation %s: got %s, want %s (%s)", id, op.GetString("state"), state, op.GetString("error"))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	mismatch := await(enqueue(strings.Repeat("0", 40)), "commit_mismatch")
+	if mismatch.GetString("observed_commit") != sha || mismatch.GetInt("deployed_version") != 0 || mismatch.GetString("sync_log") != "" {
+		t.Fatalf("commit mismatch unexpectedly dispatched: %v", mismatch.PublicExport())
+	}
+
+	id := enqueue(sha)
+	select {
+	case <-d.entered:
+	case <-time.After(5 * time.Second):
+		await(id, "running")
+		t.Fatal("worker received no deploy")
+	}
+	running := await(id, "running")
+	busy := await(enqueue(sha), "busy")
+	if busy.GetString("busy_operation_id") != id || busy.GetString("busy_sync_log_id") != running.GetString("sync_log") ||
+		busy.GetString("busy_sync_log_id") == "" || busy.GetString("sync_log") != "" {
+		t.Fatalf("busy identified the wrong execution: %v", busy.PublicExport())
+	}
+	close(d.release)
+	done := await(id, "success")
+	if done.GetInt("deployed_version") != 1 || done.GetString("deployed_commit") != sha || done.GetString("sync_log") == "" {
+		t.Fatalf("success lacks deploy evidence: %v", done.PublicExport())
+	}
+	var health struct {
+		State      string    `json:"state"`
+		ObservedAt time.Time `json:"observed_at"`
+	}
+	if err := done.UnmarshalJSONField("health", &health); err != nil || health.State != "healthy" || health.ObservedAt.IsZero() {
+		t.Fatalf("success lacks Docker health: %+v, %v", health, err)
+	}
+
+	failureSHA := writeCompose("services: [\n", "broken")
+	failed := await(enqueue(failureSHA), "error")
+	if failed.GetString("deployed_commit") != sha || failed.GetString("observed_commit") != failureSHA ||
+		failed.GetString("sync_log") == "" || failed.GetString("error") == "" {
+		t.Fatalf("failed deploy lost the previous deployed commit or errors: %v", failed.PublicExport())
+	}
+	select {
+	case <-d.entered:
+		t.Fatal("unexpected second dispatch")
+	default:
+	}
+}

@@ -35,21 +35,8 @@ import (
 )
 
 func (rr routeRegistrar) registerStackTriggerRoutes() {
-	rr.r.POST("/api/custom/stacks/{id}/sync", func(e *core.RequestEvent) error {
-		id := e.Request.PathValue("id")
-		if id == "" {
-			return e.JSON(http.StatusBadRequest, map[string]string{"error": "missing id"})
-		}
-		if !rr.workerOnline(e, id) {
-			return nil
-		}
-		var userID string
-		if e.Auth != nil {
-			userID = e.Auth.Id
-		}
-		rr.scheduler.TriggerSync(id, "manual", 0, userID)
-		return e.JSON(http.StatusOK, map[string]string{"status": "triggered"})
-	}).BindFunc(rbac.Require(rbac.CapOperateStacks))
+	rr.r.POST("/api/custom/stacks/{id}/sync", rr.enqueueDeployOperation).BindFunc(rbac.Require(rbac.CapOperateStacks))
+	rr.r.GET("/api/custom/deploy-operations/{id}", rr.getDeployOperation).BindFunc(rbac.Require(rbac.CapViewStacks))
 
 	rr.r.POST("/api/custom/stacks/{id}/rollback", func(e *core.RequestEvent) error {
 		id := e.Request.PathValue("id")

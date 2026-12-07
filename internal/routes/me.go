@@ -68,6 +68,7 @@ func RegisterMeRoutes(r *router.Router[*core.RequestEvent], app core.App) {
 			"capabilities":        capNames,
 			"is_superuser":        e.Auth.IsSuperuser(),
 			"version":             buildinfo.Version,
+			"features":            []string{"deploy_operations_v1"},
 			"commit":              buildinfo.Commit,
 			"build_date":          buildinfo.BuildDate,
 			"scan_period_seconds": int(config.GetScanPeriod().Seconds()),

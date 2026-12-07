@@ -46,14 +46,15 @@ type WorkerDispatcher interface {
 }
 
 type Reconciler struct {
-	app             core.App
-	mu              sync.Map
-	repoMu          sync.Map
-	projectMu       sync.Map
-	notifier        *notify.Notifier
-	renderer        *Renderer
-	dispatcher      WorkerDispatcher
-	secretsRegistry *secrets.Registry
+	app              core.App
+	mu               sync.Map
+	repoMu           sync.Map
+	projectMu        sync.Map
+	activeReconciles sync.Map
+	notifier         *notify.Notifier
+	renderer         *Renderer
+	dispatcher       WorkerDispatcher
+	secretsRegistry  *secrets.Registry
 }
 
 func NewReconciler(app core.App, notifier *notify.Notifier, dispatcher WorkerDispatcher) *Reconciler {
@@ -139,21 +140,59 @@ func withDeployTimeout(ctx context.Context, stack *core.Record) (context.Context
 
 // ReconcileStack fetches the repo, checks for changes, and deploys the compose stack.
 func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger string, queueTotal int) error {
+	return r.reconcile(ctx, stackID, trigger, queueTotal, nil)
+}
+
+func (r *Reconciler) reconcile(ctx context.Context, stackID, trigger string, queueTotal int, op *core.Record) (retErr error) {
 	mu := r.stackMutex(stackID)
 	if !mu.TryLock() {
+		if op != nil {
+			if entry, ok := r.activeReconciles.Load(stackID); ok {
+				active := entry.(*activeReconcile)
+				op.Set("busy_operation_id", active.operationID)
+				if id := active.syncLogID.Load(); id != nil {
+					op.Set("busy_sync_log_id", *id)
+				}
+			}
+			return finishDeployOperation(r.app, op, "busy", "A reconcile is already in progress for this stack.")
+		}
 		log.Printf("[reconciler] stack %s already syncing, skipping", stackID)
 		return nil
 	}
 	defer mu.Unlock()
 
-	err := r.reconcileStackLocked(ctx, stackID, trigger, queueTotal)
-	if errors.Is(err, errReconcileDeferred) {
+	active := &activeReconcile{operation: op}
+	if op != nil {
+		active.operationID = op.Id
+		op.Set("state", "running")
+		op.Set("started_at", time.Now().UTC())
+		if err := r.app.Save(op); err != nil {
+			saveErr := finishDeployOperation(r.app, op, "error", "Could not record the start of synchronization.")
+			return errors.Join(err, saveErr)
+		}
+		defer func() {
+			if panicValue := recover(); panicValue != nil {
+				_ = r.finishTrackedReconcile(op, errors.New("Synchronization interrupted. The deployment result is unknown."))
+				panic(panicValue)
+			}
+			finishErr := r.finishTrackedReconcile(op, retErr)
+			if errors.Is(retErr, errExpectedCommitMismatch) {
+				retErr = nil
+			}
+			retErr = errors.Join(retErr, finishErr)
+		}()
+	}
+	r.activeReconciles.Store(stackID, active)
+	defer r.activeReconciles.Delete(stackID)
+
+	retErr = r.reconcileStackLocked(ctx, stackID, trigger, queueTotal, op)
+	if errors.Is(retErr, errReconcileDeferred) {
 		return nil
 	}
-	return err
+	return retErr
 }
 
-func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger string, queueTotal int) error {
+func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger string, queueTotal int, op *core.Record) error {
 
 	stack, err := r.app.FindRecordById("stacks", stackID)
 	if err != nil {
@@ -170,13 +209,17 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 	}
 
 	if stack.GetString("source_type") == "local" {
-		return r.reconcileLocalStack(ctx, stackID, stack, trigger)
+		if err := observeDeployCommit(op, ""); err != nil {
+			return err
+		}
+		return r.reconcileLocalStack(ctx, stackID, stack, trigger, op)
 	}
 
 	if err := r.checkSecretBackends(stackID, trigger, "", stack); err != nil {
 		return err
 	}
 
+	originalStatus := stack.GetString("status")
 	prevStatus := effectivePrevStatus(stack)
 	if err := r.saveRecordStatus(stack, "stacks", "syncing", fmt.Sprintf("start reconcile trigger=%s", trigger)); err != nil {
 		return err
@@ -202,6 +245,12 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 		r.logFailureWithPhase(stackID, trigger, "", errMsg, constants.PhaseGitFetch, gitFetchStart)
 		r.markSyncError(stack, errMsg)
 		return fmt.Errorf("git operation failed: %w", err)
+	}
+	if err := observeDeployCommit(op, remoteSHA); err != nil {
+		if restoreErr := r.saveRecordStatus(stack, "stacks", originalStatus, "restore status after commit mismatch"); restoreErr != nil {
+			return restoreErr
+		}
+		return err
 	}
 	// Reload the repo record: ensureRepoFetched may have refreshed
 	// last_commit_sha/status via a fetch this call or another goroutine triggered.
@@ -248,6 +297,12 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 	repoChanged := gitpkg.HasChanged(remoteSHA, lastSHA)
 
 	if !isOnline {
+		if op != nil {
+			if err := r.saveRecordStatus(stack, "stacks", originalStatus, "restore status after worker disconnect"); err != nil {
+				return err
+			}
+			return errors.New("worker disconnected before deployment")
+		}
 		if repoChanged || trigger != "cron" {
 			log.Printf("[reconciler] worker %s is offline, queueing pending reconcile for stack %s", workerID, stackID)
 			if err := r.queuePendingReconcile(stackID, trigger, remoteSHA); err != nil {
@@ -327,6 +382,23 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 	}
 	if reopened, oerr := gogit.PlainOpen(filepath.Join(r.reposWorkspace(), repoID)); oerr == nil {
 		gitRepo = reopened
+	}
+
+	if op != nil && op.GetString("expected_commit") != "" {
+		head, err := gitRepo.Head()
+		if err != nil {
+			if restoreErr := r.saveRecordStatus(stack, "stacks", originalStatus, "restore status after reading Git HEAD failed"); restoreErr != nil {
+				return errors.Join(err, restoreErr)
+			}
+			return fmt.Errorf("read Git HEAD before rendering: %w", err)
+		}
+		remoteSHA = head.Hash().String()
+	}
+	if err := observeDeployCommit(op, remoteSHA); err != nil {
+		if restoreErr := r.saveRecordStatus(stack, "stacks", originalStatus, "restore status after checkout changed"); restoreErr != nil {
+			return restoreErr
+		}
+		return err
 	}
 
 	// waitForRunningJobs stamped its sync log with the pre-wait SHA, and the
@@ -453,7 +525,7 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 		}
 		if trigger != "cron" {
 			output := fmt.Sprintf(
-				"No changes detected.\n\nRendered compose checksum: %s\nRevision: v%d\nDeployment skipped because the active stack already matches the desired compose state.",
+				"No changes detected.\n\nRendered compose checksum: %s\nRevision: v%d\nDeployment skipped because the rendered compose matches the last generated revision.",
 				renderRes.Checksum,
 				renderRes.Version,
 			)
@@ -642,6 +714,7 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 
 	_ = pt.start(constants.PhasePostCheck)
 	check := r.postDeployCheck(ctx, workerID, stackID, workDir, lastComposeContent)
+	recordDeployHealth(op, check)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
 	if check.Status == "error" || check.Status == "degraded" {
@@ -1547,7 +1620,7 @@ func (r *Reconciler) stackWorkDir(stack *core.Record, repoID string) (string, er
 
 // reconcileLocalStack handles the reconcile loop for stacks imported from a local
 // filesystem path (source_type=local), bypassing the git fetch flow.
-func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, stack *core.Record, trigger string) (retErr error) {
+func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, stack *core.Record, trigger string, op *core.Record) (retErr error) {
 	if err := r.checkSecretBackends(stackID, trigger, "", stack); err != nil {
 		return err
 	}
@@ -1569,6 +1642,9 @@ func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, st
 	}
 	isOnline := r.dispatcher != nil && r.dispatcher.IsConnected(workerID)
 	if !isOnline {
+		if op != nil {
+			return errors.New("worker disconnected before deployment")
+		}
 		log.Printf("[reconciler] worker %s is offline, queueing pending reconcile for local stack %s", workerID, stackID)
 		if err := r.queuePendingReconcile(stackID, trigger, ""); err != nil {
 			_ = r.logFailure(stackID, trigger, "", err.Error())
@@ -1809,6 +1885,7 @@ func (r *Reconciler) reconcileLocalStack(ctx context.Context, stackID string, st
 
 	_ = pt.start(constants.PhasePostCheck)
 	check := r.postDeployCheck(ctx, workerID, stackID, workDir, composeBytes)
+	recordDeployHealth(op, check)
 	output = output + "\n\n[post-check] " + check.Detail
 	postCheckStatus := constants.PhaseStatusSuccess
 	if check.Status == "error" || check.Status == "degraded" {
@@ -2154,6 +2231,17 @@ func (r *Reconciler) createSyncLog(stackID, trigger, commitSHA, commitMsg string
 	if err := r.app.Save(record); err != nil {
 		return nil, fmt.Errorf("create sync log stack=%s trigger=%s status=running: %w", stackID, trigger, err)
 	}
+	if entry, ok := r.activeReconciles.Load(stackID); ok {
+		active := entry.(*activeReconcile)
+		id := record.Id
+		if active.syncLogID.CompareAndSwap(nil, &id) && active.operation != nil {
+			active.operation.Set("sync_log", id)
+			if err := r.app.Save(active.operation); err != nil {
+				log.Printf("[deploy operations] persist sync log link for %s: %v", active.operation.Id, err)
+			}
+		}
+	}
+
 	return record, nil
 }
 

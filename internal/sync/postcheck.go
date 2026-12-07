@@ -32,9 +32,10 @@ var postCheckInterval = 3 * time.Second
 // word. A caller reached from a *failed* deploy has no such word to fall back
 // on and must check this before believing Status (see convergeAfterTimeout).
 type postCheckResult struct {
-	Status  string
-	Detail  string
-	Skipped bool
+	Status     string
+	Detail     string
+	Skipped    bool
+	ObservedAt time.Time
 }
 
 // postDeployCheck queries the worker for live container status after a
@@ -67,7 +68,7 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 
 	var statuses []compose.ServiceStatus
 	var queryErr error
-	gotStatus := false
+	var observedAt time.Time
 
 	for attempt := 1; attempt <= postCheckAttempts; attempt++ {
 		result, dispatchErr := r.dispatcher.Dispatch(ctx, workerID, protocol.GetStatusCommand{
@@ -85,9 +86,9 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 				queryErr = fmt.Errorf("failed to parse status response: %w", err)
 			} else {
 				queryErr = nil
-				gotStatus = true
+				observedAt = time.Now().UTC()
 				if evaluatePostCheck(expected, initSet, statuses).Status == "active" {
-					return postCheckResult{Status: "active", Detail: fmt.Sprintf("post-check passed: %d/%d services running", len(expected), len(expected))}
+					return postCheckResult{Status: "active", Detail: fmt.Sprintf("post-check passed: %d/%d services running", len(expected), len(expected)), ObservedAt: observedAt}
 				}
 			}
 		}
@@ -101,12 +102,14 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		}
 	}
 
-	if !gotStatus {
+	if observedAt.IsZero() {
 		log.Printf("[reconciler] post-check: failed to query status for stack %s after %d attempts: %v", stackID, postCheckAttempts, queryErr)
 		return postCheckResult{Status: "active", Skipped: true, Detail: "post-check skipped: could not query worker status: " + queryErr.Error()}
 	}
 
-	return evaluatePostCheck(expected, initSet, statuses)
+	result := evaluatePostCheck(expected, initSet, statuses)
+	result.ObservedAt = observedAt
+	return result
 }
 
 // evaluatePostCheck classifies each expected service as healthy, missing

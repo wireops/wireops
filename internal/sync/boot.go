@@ -98,6 +98,10 @@ func RecoverOrphanState(app core.App) error {
 		}
 	}
 
+	if err := recoverDeployOperations(app); err != nil {
+		log.Printf("[boot] failed to recover deploy operations: %v", err)
+	}
+
 	log.Println("[boot] orphan state recovery complete.")
 	return nil
 }
