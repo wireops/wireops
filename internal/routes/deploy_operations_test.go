@@ -3,6 +3,7 @@ package routes
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -88,6 +89,63 @@ func TestDeployOperationRoutes(t *testing.T) {
 			t.Fatalf("operation did not finish: %v", operation)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestDeployOperationRetriesTerminalSave(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failStart bool
+		state     string
+		message   string
+	}{
+		{name: "completed_reconcile", state: "noop"},
+		{name: "failed_to_save_running", failStart: true, state: "error", message: "Could not record the start of synchronization."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newSetupTestApp(t)
+			repo := createTestRepoWithBranch(t, app, "main")
+			stack := createTestStackWithWebhookSecret(t, app, repo.Id, "")
+			stack.Set("status", "paused")
+			if err := app.Save(stack); err != nil {
+				t.Fatal(err)
+			}
+			failedTerminal := false
+			app.OnRecordUpdate(wiresync.DeployOperationsCollection).BindFunc(func(e *core.RecordEvent) error {
+				state := e.Record.GetString("state")
+				if tc.failStart && state == "running" {
+					return errors.New("injected failure saving running state")
+				}
+				if !failedTerminal && state == tc.state {
+					failedTerminal = true
+					return errors.New("injected transient failure saving terminal state")
+				}
+				return e.Next()
+			})
+			scheduler := wiresync.NewScheduler(app, nil)
+			t.Cleanup(scheduler.Shutdown)
+			id, err := scheduler.EnqueueDeployOperation(stack.Id, "operator", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				op, err := app.FindRecordById(wiresync.DeployOperationsCollection, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if op.GetString("state") == tc.state {
+					if op.GetDateTime("finished_at").IsZero() || op.GetString("error") != tc.message {
+						t.Fatalf("terminal result did not survive retry: %v", op.PublicExport())
+					}
+					return
+				}
+				if time.Now().After(deadline) {
+					t.Fatalf("operation stayed %q after a transient save failure", op.GetString("state"))
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		})
 	}
 }
 

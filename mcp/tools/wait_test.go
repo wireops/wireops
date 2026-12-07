@@ -2,6 +2,7 @@ package tools
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -370,6 +371,9 @@ func TestClampWaitTimeout(t *testing.T) {
 	}
 	if got := clampWaitTimeout(100000); got != waitMaxTimeout {
 		t.Errorf("oversized should clamp, got %v", got)
+	}
+	if got := clampWaitTimeout(math.MaxInt); got != waitMaxTimeout {
+		t.Errorf("maximum input should clamp before duration conversion, got %v", got)
 	}
 }
 

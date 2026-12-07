@@ -53,7 +53,7 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		log.Printf("[reconciler] post-check: could not determine expected services for stack %s, skipping: %v", stackID, err)
 		return postCheckResult{Status: "active", Skipped: true, Detail: "post-check skipped: could not parse expected services from compose"}
 	}
-	var observedStatuses []compose.ServiceStatus
+	var healthServices []compose.ExpectedService
 	var requestedServices []string
 	var imageDigests *protocol.ImageDigestObservation
 	if observeImages {
@@ -64,19 +64,12 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		} else {
 			imageDigests = &protocol.ImageDigestObservation{State: "unavailable", Reason: "Worker returned no image digest observation."}
 		}
-		services, err := compose.ExpectedServices(composeContent)
-		if err == nil && len(services) > 0 {
-			if supportsImageDigests {
-				for _, service := range services {
-					requestedServices = append(requestedServices, service.Name)
-				}
-				slices.Sort(requestedServices)
+		healthServices, _ = compose.ExpectedServices(composeContent)
+		if supportsImageDigests {
+			for _, service := range healthServices {
+				requestedServices = append(requestedServices, service.Name)
 			}
-			defer func() {
-				if !check.Skipped && !check.ObservedAt.IsZero() {
-					check.HealthState = compose.EvaluateStackHealth(services, observedStatuses).State
-				}
-			}()
+			slices.Sort(requestedServices)
 		}
 		defer func() { check.ImageDigests = imageDigests }()
 	}
@@ -98,7 +91,7 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 	}
 
 	var queryErr error
-	var observedAt time.Time
+	var observed postCheckResult
 
 	for attempt := 1; attempt <= postCheckAttempts; attempt++ {
 		result, dispatchErr := r.dispatcher.Dispatch(ctx, workerID, protocol.GetStatusCommand{
@@ -122,10 +115,14 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 				queryErr = fmt.Errorf("failed to parse status response: %w", err)
 			} else {
 				queryErr = nil
-				observedAt = time.Now().UTC()
-				observedStatuses = statuses
-				if evaluatePostCheck(expected, initSet, statuses).Status == "active" {
-					return postCheckResult{Status: "active", Detail: fmt.Sprintf("post-check passed: %d/%d services running", len(expected), len(expected)), ObservedAt: observedAt}
+				observedAt := time.Now().UTC()
+				observed = evaluatePostCheck(expected, initSet, statuses)
+				observed.ObservedAt = observedAt
+				if len(healthServices) > 0 {
+					observed.HealthState = compose.EvaluateStackHealth(healthServices, statuses).State
+				}
+				if observed.Status == "active" {
+					return observed
 				}
 			}
 		}
@@ -139,14 +136,12 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		}
 	}
 
-	if observedAt.IsZero() {
+	if observed.ObservedAt.IsZero() {
 		log.Printf("[reconciler] post-check: failed to query status for stack %s after %d attempts: %v", stackID, postCheckAttempts, queryErr)
 		return postCheckResult{Status: "active", Skipped: true, Detail: "post-check skipped: could not query worker status: " + queryErr.Error()}
 	}
 
-	result := evaluatePostCheck(expected, initSet, observedStatuses)
-	result.ObservedAt = observedAt
-	return result
+	return observed
 }
 
 // evaluatePostCheck classifies each expected service as healthy, missing

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/wireops/wireops/internal/compose"
@@ -236,10 +237,11 @@ func TestEvaluatePostCheckNonInitServiceExitedStillDegrades(t *testing.T) {
 
 // fakeDispatcher implements WorkerDispatcher for postDeployCheck tests.
 type fakeDispatcher struct {
-	connected bool
-	results   []protocol.CommandResult
-	errs      []error
-	calls     int
+	connected  bool
+	results    []protocol.CommandResult
+	errs       []error
+	calls      int
+	onDispatch func(int)
 
 	// lastProjectName records the ProjectName field of the most recent
 	// protocol.GetStatusCommand dispatched, so tests can assert postDeployCheck
@@ -251,6 +253,9 @@ type fakeDispatcher struct {
 func (f *fakeDispatcher) Dispatch(ctx context.Context, workerID string, cmd interface{}) (protocol.CommandResult, error) {
 	idx := f.calls
 	f.calls++
+	if f.onDispatch != nil {
+		f.onDispatch(idx)
+	}
 	if statusCmd, ok := cmd.(protocol.GetStatusCommand); ok {
 		f.lastProjectName = statusCmd.ProjectName
 	}
@@ -430,4 +435,34 @@ func TestPostDeployCheckDegradedWhenOneServiceMissing(t *testing.T) {
 	if res.Status != "degraded" {
 		t.Fatalf("status = %q, want degraded; detail=%s", res.Status, res.Detail)
 	}
+}
+
+func TestPostDeployCheckKeepsHealthFromLastSuccessfulObservation(t *testing.T) {
+	app, _ := newReconcilerPhase1TestApp(t)
+	synctest.Test(t, func(t *testing.T) {
+		var observedAt time.Time
+		dispatcher := &fakeDispatcher{
+			connected: true,
+			results:   []protocol.CommandResult{{}, {}, {}},
+			errs:      []error{nil, context.DeadlineExceeded, context.DeadlineExceeded},
+		}
+		dispatcher.onDispatch = func(attempt int) {
+			if attempt != 0 {
+				return
+			}
+			observedAt = time.Now().UTC()
+			dispatcher.results[0] = statusResult([]compose.ServiceStatus{{
+				ServiceName: "web", Status: "running", Health: "healthy", RestartCount: 3,
+				StartedAt: observedAt.Add(-119 * time.Second).Format(time.RFC3339Nano),
+			}, {
+				ServiceName: "db", Status: "running", Health: "healthy",
+			}})
+		}
+		r := &Reconciler{app: app, dispatcher: dispatcher}
+		check := r.postDeployCheck(t.Context(), "worker", "stack", "/tmp/workdir", []byte(testCompose), true)
+		if check.HealthState != "degraded" || check.Status != "degraded" ||
+			!check.ObservedAt.Equal(observedAt) || dispatcher.calls != 3 {
+			t.Fatalf("retry failures changed the earlier health observation: %+v", check)
+		}
+	})
 }

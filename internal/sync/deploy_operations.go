@@ -1,6 +1,7 @@
 package sync
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -68,11 +69,19 @@ func finishDeployOperation(app core.App, op *core.Record, state, message string)
 	op.Set("state", state)
 	op.Set("error", stringLimit(message, 2048))
 	op.Set("finished_at", time.Now().UTC())
-	if err := app.Save(op); err != nil {
-		log.Printf("[deploy operations] persist terminal state for %s: %v", op.Id, err)
-		return err
+	// Retry the same terminal result after a transient write failure, even
+	// when the caller already changed the state on this in-memory record.
+	var err error
+	for _, delay := range []time.Duration{0, 50 * time.Millisecond, 100 * time.Millisecond} {
+		if delay > 0 {
+			time.Sleep(delay)
+		}
+		if err = app.Save(op); err == nil {
+			return nil
+		}
 	}
-	return nil
+	log.Printf("[deploy operations] persist terminal state for %s: %v", op.Id, err)
+	return err
 }
 
 func stringLimit(value string, max int) string {
@@ -101,7 +110,14 @@ func (r *Reconciler) finishTrackedReconcile(op *core.Record, runErr error) error
 	}
 
 	if id := op.GetString("sync_log"); id != "" {
-		if record, err := r.app.FindRecordById("sync_logs", id); err == nil {
+		record, err := r.app.FindRecordById("sync_logs", id)
+		if err != nil {
+			log.Printf("[deploy operations] read sync log %s for %s: %v", id, op.Id, err)
+			if errors.Is(err, sql.ErrNoRows) {
+				// The operation must still be saved if the relation was removed.
+				op.Set("sync_log", "")
+			}
+		} else {
 			switch status := record.GetString("status"); status {
 			case "running", "waiting_jobs":
 				if state == "" {
@@ -118,6 +134,9 @@ func (r *Reconciler) finishTrackedReconcile(op *core.Record, runErr error) error
 					}
 				}
 			}
+		}
+		if state == "" {
+			state, message = "error", "Could not verify the deployment result from the linked sync log."
 		}
 	}
 	if state == "" {
