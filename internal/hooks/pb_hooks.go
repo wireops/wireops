@@ -238,14 +238,27 @@ func loadRepositoryTransportAuth(ctx context.Context, app core.App, repoID strin
 	return auth, true, err
 }
 
-func triggerRepositoryBackgroundClone(app core.App, repoID, gitURL, branch string) {
-	if branch == "" {
-		branch = "main"
-	}
-
+func triggerRepositoryBackgroundClone(app core.App, scheduler *sync.Scheduler, repoID string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
+		if scheduler != nil {
+			release, err := scheduler.LockRepositoryWorkspace(ctx, repoID)
+			if err != nil {
+				log.Printf("[hooks] background clone timed out waiting for repo %s", repoID)
+				return
+			}
+			defer release()
+		}
+
+		repo, err := app.FindRecordById("repositories", repoID)
+		if err != nil {
+			return
+		}
+		gitURL, branch := repo.GetString("git_url"), repo.GetString("branch")
+		if branch == "" {
+			branch = "main"
+		}
 
 		auth, hasCred, err := loadRepositoryTransportAuth(ctx, app, repoID)
 		if err != nil {
@@ -343,7 +356,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 			return fmt.Errorf("list repositories using key %s: %w", e.Record.Id, err)
 		}
 		for _, repository := range repositories {
-			triggerRepositoryBackgroundClone(app, repository.Id, repository.GetString("git_url"), repository.GetString("branch"))
+			triggerRepositoryBackgroundClone(app, scheduler, repository.Id)
 		}
 		return e.Next()
 	})
@@ -582,10 +595,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 	})
 
 	app.OnRecordAfterCreateSuccess("repositories").BindFunc(func(e *core.RecordEvent) error {
-		repoID := e.Record.Id
-		gitURL := e.Record.GetString("git_url")
-		branch := e.Record.GetString("branch")
-		triggerRepositoryBackgroundClone(app, repoID, gitURL, branch)
+		triggerRepositoryBackgroundClone(app, scheduler, e.Record.Id)
 		scheduler.RegisterRepo(e.Record)
 		return e.Next()
 	})
@@ -864,7 +874,7 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 		if original != nil && (e.Record.GetString("git_url") != original.GetString("git_url") ||
 			e.Record.GetString("branch") != original.GetString("branch") ||
 			e.Record.GetString("repository_key") != original.GetString("repository_key")) {
-			triggerRepositoryBackgroundClone(app, e.Record.Id, e.Record.GetString("git_url"), e.Record.GetString("branch"))
+			triggerRepositoryBackgroundClone(app, scheduler, e.Record.Id)
 		}
 		// Only restart the repo-level fetch ticker when its own cadence
 		// changed. Every fetch (including FetchRepo's own state-persist
@@ -913,7 +923,8 @@ func Register(app core.App, scheduler *sync.Scheduler, jobSched *jobscheduler.Sc
 		}
 		actionURL := config.GetAppURL() + "/reset-password?token=" + token
 		e.Message.Subject = "Reset your wireops password"
-		e.Message.HTML = buildPasswordResetEmailHTML(actionURL)
+		duration := e.Record.Collection().PasswordResetToken.DurationTime()
+		e.Message.HTML = buildPasswordResetEmailHTML(actionURL, duration)
 		e.Message.Text = "Reset your wireops password by visiting: " + actionURL
 		return e.Next()
 	}
@@ -1122,8 +1133,8 @@ func registerAuditHooks(app core.App) *notify.Notifier {
 
 	// Mirrors every successfully-created backup (manual or PocketBase's own
 	// cron autobackup — both call app.CreateBackup, which triggers this hook
-	// either way) to the "s3" Storage Backend integration, if enabled, then
-	// removes the local copy. See internal/backup/remote_ops.go for why
+	// either way) to the "s3" Storage Backend integration, if enabled.
+	// See internal/backup/remote_ops.go for why
 	// PocketBase's own native S3 backend is never used instead.
 	//
 	// Every actual attempt (remote storage enabled) is audited — success and
@@ -1160,6 +1171,11 @@ func registerAuditHooks(app core.App) *notify.Notifier {
 			return nil
 		}
 		audit.Record(e.App, ev)
+		ctx, cancel := context.WithTimeout(e.Context, 30*time.Second)
+		defer cancel()
+		if err := backup.PruneRemoteScheduledBackups(ctx, e.App, e.Name); err != nil {
+			e.App.Logger().Error("failed to prune scheduled backup replicas", "error", err.Error())
+		}
 		return nil
 	})
 
@@ -1321,8 +1337,15 @@ func isSensitiveAuditField(name string) bool {
 	return false
 }
 
-func buildPasswordResetEmailHTML(actionURL string) string {
+func buildPasswordResetEmailHTML(actionURL string, duration time.Duration) string {
 	escapedURL := html.EscapeString(actionURL)
+	expiration := duration.String()
+	switch {
+	case duration == time.Minute:
+		expiration = "1 minute"
+	case duration%time.Minute == 0:
+		expiration = fmt.Sprintf("%d minutes", duration/time.Minute)
+	}
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html><head><meta charset="UTF-8"></head>
 <body style="font-family:sans-serif;background:#0f1117;color:#e1e4e8;padding:40px 20px;margin:0">
@@ -1332,7 +1355,7 @@ func buildPasswordResetEmailHTML(actionURL string) string {
     </div>
     <h2 style="margin:0 0 12px;font-size:18px">Reset your password</h2>
     <p style="color:#8b949e;font-size:14px;margin:0 0 24px">
-      Click the button below to reset your wireops password. This link expires in 30 minutes.
+      Click the button below to reset your wireops password. This link expires in %s.
     </p>
     <div style="text-align:center;margin-bottom:24px">
       <a href="%s" style="display:inline-block;background:#ffd700;color:#000;font-weight:700;font-size:14px;padding:12px 32px;border-radius:8px;text-decoration:none">
@@ -1343,7 +1366,7 @@ func buildPasswordResetEmailHTML(actionURL string) string {
       If you didn't request a password reset, you can safely ignore this email.
     </p>
   </div>
-</body></html>`, escapedURL)
+</body></html>`, expiration, escapedURL)
 }
 
 func encryptSensitiveFields(record *core.Record, key []byte) error {

@@ -254,12 +254,8 @@ func (rr routeRegistrar) upsertOAuthRepositoryKey(provider gitprovider.Provider,
 		// behind, and record the reconnect itself as a refresh.
 		rec.Set("oauth_refresh_error", "")
 		rec.Set("oauth_last_refresh_at", time.Now())
-		if encryptedRefresh != "" {
-			rec.Set("oauth_refresh_token", encryptedRefresh)
-		}
-		if !token.ExpiresAt.IsZero() {
-			rec.Set("oauth_token_expires_at", token.ExpiresAt)
-		}
+		rec.Set("oauth_refresh_token", encryptedRefresh)
+		rec.Set("oauth_token_expires_at", token.ExpiresAt)
 
 		if err := txApp.Save(rec); err != nil {
 			return fmt.Errorf("failed to save repository key: %w", err)

@@ -33,7 +33,14 @@ const statusColor = computed(() => {
   }
 })
 
-const label = computed(() => props.status === 'noop' ? 'no-op' : props.trigger)
+const label = computed(() => {
+  switch (props.status) {
+    case 'noop': return 'no-op'
+    case 'queue_resumed': return 'queue resumed'
+    case 'queue_superseded': return 'queue superseded'
+    default: return props.trigger
+  }
+})
 </script>
 
 <template>

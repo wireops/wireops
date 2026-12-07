@@ -67,6 +67,10 @@ func isDurableCommand(msgType protocol.MessageType) bool {
 	}
 }
 
+func recordsCommandHistory(msgType protocol.MessageType) bool {
+	return msgType != protocol.MsgInspect && msgType != protocol.MsgGetMetrics
+}
+
 // pendingResult holds the channel to send a CommandResult back to the waiting
 // caller, plus enough of the original envelope to resend it verbatim if the
 // worker reconnects before the result arrives.
@@ -507,6 +511,12 @@ func (s *WorkerServer) Dispatch(ctx context.Context, workerID string, cmd interf
 	}
 
 	durable := isDurableCommand(msgType)
+	recordCommand := recordsCommandHistory(msgType)
+	recordFinish := func(status string, durationMs int64) {
+		if recordCommand {
+			_ = s.workerSvc.LogCommandFinish(commandID, status, durationMs)
+		}
+	}
 
 	// Non-durable commands (probes, log tails, container actions, etc.) keep
 	// the original fail-fast behavior: no queueing, no redelivery.
@@ -543,18 +553,20 @@ func (s *WorkerServer) Dispatch(ctx context.Context, workerID string, cmd interf
 		// Durable command with the worker currently offline: persist as
 		// queued and rely on replayOnReconnect to send it once the worker
 		// reconnects (or on the wait loop below timing out/cancelling).
-		if _, logErr := s.workerSvc.LogCommandQueued(ctx, workerID, commandID, commandID, string(msgType), cmd, time.Now()); logErr != nil {
+		if _, logErr := s.workerSvc.LogCommandQueued(ctx, workerID, commandID, commandID, string(msgType), time.Now()); logErr != nil {
 			logger.SafeLogf("[WORKER] Failed to log queued command: %v", logErr)
 		}
 	} else {
 		// Log command start in the database
-		if _, logErr := s.workerSvc.LogCommandDispatch(ctx, workerID, commandID, commandID, messageID, string(msgType), cmd); logErr != nil {
-			logger.SafeLogf("[WORKER] Failed to log command start: %v", logErr)
+		if recordCommand {
+			if _, logErr := s.workerSvc.LogCommandDispatch(ctx, workerID, commandID, commandID, messageID, string(msgType)); logErr != nil {
+				logger.SafeLogf("[WORKER] Failed to log command start: %v", logErr)
+			}
 		}
 
 		msg, err := json.Marshal(protocol.Envelope{Type: msgType, Payload: cmdWithMessageID})
 		if err != nil {
-			_ = s.workerSvc.LogCommandFinish(commandID, "error", map[string]string{"error": err.Error()}, 0)
+			recordFinish("error", 0)
 			return protocol.CommandResult{}, fmt.Errorf("failed to marshal command: %w", err)
 		}
 
@@ -567,14 +579,14 @@ func (s *WorkerServer) Dispatch(ctx context.Context, workerID string, cmd interf
 			if !durable {
 				// If conn.WriteMessage fails during Dispatch, we calculate the duration elapsed since start
 				// and pass it to s.workerSvc.LogCommandFinish to log the error for commandID and workerID.
-				_ = s.workerSvc.LogCommandFinish(commandID, "error", map[string]string{"error": err.Error()}, elapsedMs)
+				recordFinish("error", elapsedMs)
 				return protocol.CommandResult{}, fmt.Errorf("failed to send command to worker %s: %w", workerID, err)
 			}
 			// Durable command: treat a write failure the same as "offline at
 			// dispatch time" — fall through to wait for a reconnect replay
 			// instead of losing the command.
 			logger.SafeLogf("[WORKER] Failed to send durable command %s to %s, will retry on reconnect: %v", commandID, workerID, err)
-			if _, logErr := s.workerSvc.LogCommandQueued(ctx, workerID, commandID, commandID, string(msgType), cmd, time.Now()); logErr != nil {
+			if _, logErr := s.workerSvc.LogCommandQueued(ctx, workerID, commandID, commandID, string(msgType), time.Now()); logErr != nil {
 				logger.SafeLogf("[WORKER] Failed to log queued command after send failure: %v", logErr)
 			}
 		}
@@ -618,7 +630,7 @@ func (s *WorkerServer) Dispatch(ctx context.Context, workerID string, cmd interf
 			CommandID:       "cancel-" + commandID,
 			TargetCommandID: commandID,
 		})
-		_ = s.workerSvc.LogCommandFinish(commandID, status, map[string]string{"error": dispatchErr.Error()}, durationMs)
+		recordFinish(status, durationMs)
 		return protocol.CommandResult{}, dispatchErr
 	}
 
@@ -626,7 +638,7 @@ func (s *WorkerServer) Dispatch(ctx context.Context, workerID string, cmd interf
 	if result.Error != "" {
 		status = "error"
 	}
-	_ = s.workerSvc.LogCommandFinish(commandID, status, result, durationMs)
+	recordFinish(status, durationMs)
 
 	return result, nil
 }
@@ -661,8 +673,10 @@ func (s *WorkerServer) replayPendingOnReconnect(workerID string, conn *websocket
 			continue
 		}
 
-		if _, err := s.workerSvc.LogCommandDispatch(context.Background(), workerID, pr.commandID, pr.commandID, messageID, string(pr.msgType), env.Payload); err != nil {
-			logger.SafeLogf("[WORKER] Failed to log replay dispatch for command %s: %v", pr.commandID, err)
+		if recordsCommandHistory(pr.msgType) {
+			if _, err := s.workerSvc.LogCommandDispatch(context.Background(), workerID, pr.commandID, pr.commandID, messageID, string(pr.msgType)); err != nil {
+				logger.SafeLogf("[WORKER] Failed to log replay dispatch for command %s: %v", pr.commandID, err)
+			}
 		}
 
 		writeMu.Lock()

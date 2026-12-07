@@ -206,6 +206,14 @@ func TestPurgeExpiredRemovesRecordAndFile(t *testing.T) {
 	}
 
 	if err := PurgeExpired(app); err != nil {
+		t.Fatalf("PurgeExpired with session open: %v", err)
+	}
+	if _, err := os.Stat(transcriptFile); err != nil {
+		t.Fatalf("active transcript was removed: %v", err)
+	}
+	CloseRecord(app, sessionID, 0)
+
+	if err := PurgeExpired(app); err != nil {
 		t.Fatalf("PurgeExpired: %v", err)
 	}
 
@@ -214,5 +222,70 @@ func TestPurgeExpiredRemovesRecordAndFile(t *testing.T) {
 	}
 	if _, err := os.Stat(transcriptFile); !os.IsNotExist(err) {
 		t.Fatal("expected transcript file to be removed")
+	}
+}
+
+func TestPurgeExpiredRetriesTranscriptRemovalAndReapsOrphans(t *testing.T) {
+	fx := newTermSessionTestApp(t)
+	app := fx.app
+	dir := t.TempDir()
+	t.Setenv("TERMINAL_SESSIONS_STORAGE_PATH", dir)
+	params := CreateRecordParams{
+		SessionID: "expired-session", StackID: fx.stackID, UserID: fx.userID,
+		WorkerID: fx.workerID, ContainerID: "container-1",
+	}
+	CreateRecord(app, params)
+	CloseRecord(app, params.SessionID, 0)
+	rec, err := app.FindFirstRecordByData(collectionName, "session_id", params.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec.Set("expires_at", time.Now().Add(-time.Hour))
+	if err := app.Save(rec); err != nil {
+		t.Fatal(err)
+	}
+
+	path := transcriptPath(params.SessionID)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(path, "blocker")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	orphan := "0d37be00-2134-440c-aea9-6a34c97f877a"
+	recent := "b6a998d4-0bdd-49d9-acce-2cdb4cf21fc4"
+	for _, id := range []string{orphan, recent} {
+		if err := os.WriteFile(transcriptPath(id), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().AddDate(0, 0, -DefaultRetentionDays-1)
+	if err := os.Chtimes(transcriptPath(orphan), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := PurgeExpired(app); err == nil {
+		t.Fatal("expected error from the blocked file removal")
+	}
+	if _, err := app.FindRecordById(collectionName, rec.Id); err != nil {
+		t.Fatalf("record must survive failed removal: %v", err)
+	}
+	if _, err := os.Stat(transcriptPath(orphan)); !os.IsNotExist(err) {
+		t.Fatalf("old orphan still exists: %v", err)
+	}
+	if _, err := os.Stat(transcriptPath(recent)); err != nil {
+		t.Fatalf("recent file was removed: %v", err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := PurgeExpired(app); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.FindRecordById(collectionName, rec.Id); err == nil {
+		t.Fatal("expired record survived a successful retry")
 	}
 }

@@ -8,12 +8,14 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wireops/wireops/internal/protocol"
@@ -21,15 +23,15 @@ import (
 )
 
 const (
-	keyInfo          = "wireops-worker-spool"
-	filePerm         = 0o600
-	dirPerm          = 0o700
-	pendingDirName   = "pending"
+	keyInfo           = "wireops-worker-spool"
+	filePerm          = 0o600
+	dirPerm           = 0o700
+	pendingDirName    = "pending"
 	quarantineDirName = "quarantine"
 )
 
 type Store struct {
-	root          string
+	mu            sync.Mutex
 	pendingDir    string
 	quarantineDir string
 	aead          cipher.AEAD
@@ -56,6 +58,14 @@ func New(rootDir, token string) (*Store, error) {
 	if strings.TrimSpace(rootDir) == "" {
 		return nil, fmt.Errorf("spool root directory is required")
 	}
+	return Open(filepath.Join(rootDir, "spool"), token)
+}
+
+// Open uses the dedicated spool directory directly.
+func Open(rootDir, token string) (*Store, error) {
+	if strings.TrimSpace(rootDir) == "" {
+		return nil, fmt.Errorf("spool root directory is required")
+	}
 	if strings.TrimSpace(token) == "" {
 		return nil, fmt.Errorf("worker token is required to derive spool key")
 	}
@@ -73,15 +83,14 @@ func New(rootDir, token string) (*Store, error) {
 		return nil, err
 	}
 
-	root := filepath.Join(rootDir, "spool")
+	root := filepath.Clean(rootDir)
 	store := &Store{
-		root:          root,
 		pendingDir:    filepath.Join(root, pendingDirName),
 		quarantineDir: filepath.Join(root, quarantineDirName),
 		aead:          aead,
 	}
 
-	for _, dir := range []string{store.root, store.pendingDir, store.quarantineDir} {
+	for _, dir := range []string{root, store.pendingDir, store.quarantineDir} {
 		if err := os.MkdirAll(dir, dirPerm); err != nil {
 			return nil, err
 		}
@@ -100,6 +109,8 @@ func deriveKey(token string) ([]byte, error) {
 }
 
 func (s *Store) Enqueue(messageID, kind string, env protocol.Envelope) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if messageID == "" {
 		return fmt.Errorf("message id is required")
 	}
@@ -123,6 +134,8 @@ func (s *Store) Enqueue(messageID, kind string, env protocol.Envelope) error {
 }
 
 func (s *Store) MarkAttempt(messageID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	record, path, err := s.readRecord(messageID)
 	if err != nil {
 		return err
@@ -132,6 +145,8 @@ func (s *Store) MarkAttempt(messageID string) error {
 }
 
 func (s *Store) Ack(messageID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if messageID == "" {
 		return nil
 	}
@@ -143,6 +158,8 @@ func (s *Store) Ack(messageID string) error {
 }
 
 func (s *Store) Pending() ([]PendingMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	entries, err := os.ReadDir(s.pendingDir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -204,7 +221,9 @@ func (s *Store) CountPending() (int, error) {
 }
 
 func (s *Store) Purge() error {
-	return os.RemoveAll(s.root)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return errors.Join(os.RemoveAll(s.pendingDir), os.RemoveAll(s.quarantineDir))
 }
 
 func (s *Store) pathForMessage(messageID string) string {
@@ -291,7 +310,7 @@ func (s *Store) decryptEnvelope(record storedMessage) (protocol.Envelope, error)
 
 func (s *Store) quarantineMessage(messageID string) error {
 	path := s.pathForMessage(messageID)
-	dst := filepath.Join(s.quarantineDir, messageID+"-"+time.Now().UTC().Format("20060102150405")+".json")
+	dst := filepath.Join(s.quarantineDir, messageID+"-"+time.Now().UTC().Format(quarantineDateLayout)+".json")
 	if err := os.MkdirAll(s.quarantineDir, dirPerm); err != nil {
 		return err
 	}

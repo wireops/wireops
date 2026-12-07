@@ -207,12 +207,6 @@ func Connect(serverURL, token string) (*websocket.Conn, error) {
 
 func RunSession(serverURL, workerToken, hostname, stackDir string, tags []string, shutdownCtx context.Context) (DisconnectReason, bool) {
 	currentStackDir = stackDir
-	store, err := spool.New(stackDir, workerToken)
-	if err != nil {
-		log.Printf("[worker] failed to initialize spool: %v", err)
-		return ReasonUnknown, false
-	}
-	setOutboxStore(store)
 
 	client := api.NewClient()
 
@@ -370,6 +364,9 @@ func FlushPersistentMessages() {
 
 	for _, msg := range pending {
 		if err := store.MarkAttempt(msg.MessageID); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			log.Printf("[worker] failed to mark spool attempt message=%s error=%v", msg.MessageID, err)
 		}
 		atomic.AddUint64(&metrics.FlushAttemptsTotal, 1)

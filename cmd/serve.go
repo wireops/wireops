@@ -406,13 +406,16 @@ func Execute() error {
 		if err := wiresync.RecoverOrphanState(app); err != nil {
 			log.Printf("Warning: orphan state recovery error: %v", err)
 		}
+		if err := scheduler.RecoverStagedRevisions(); err != nil {
+			log.Printf("Warning: revision pruning recovery error: %v", err)
+		}
 
 		if err := scheduler.Start(); err != nil {
 			log.Printf("Warning: scheduler start error: %v", err)
 		}
 		jobSched.Start()
 
-		// Mark job_runs stuck in "running" for more than 1 hour as "forgotten".
+		// Recover job runs that have exceeded their completion window.
 		app.Cron().Add("job_forgotten_sweep", "*/5 * * * *", func() {
 			if err := jobSched.MarkForgottenRuns(); err != nil {
 				log.Printf("[jobscheduler] forgotten run sweep error: %v", err)
@@ -434,13 +437,36 @@ func Execute() error {
 		})
 
 		app.Cron().Add("retention_cleanup", "0 3 * * *", func() {
-			if err := audit.PurgeExpired(app); err != nil {
-				log.Printf("[cron] retention_cleanup failed: %v", err)
+			tasks := []struct {
+				name  string
+				purge func(core.App) error
+			}{
+				{"audit logs", audit.PurgeExpired},
+				{"job runs", jobscheduler.PurgeExpiredRuns},
+				{"terminal sessions", termsession.PurgeExpired},
+				{"invites", routes.PurgeExpiredInvites},
 			}
-			if err := termsession.PurgeExpired(app); err != nil {
-				log.Printf("[cron] terminal session retention_cleanup failed: %v", err)
+			for _, task := range tasks {
+				if err := task.purge(app); err != nil {
+					log.Printf("[cron] %s retention cleanup failed: %v", task.name, err)
+				}
+			}
+			if err := workerSvc.PurgeInactiveTokens(); err != nil {
+				log.Printf("[cron] worker enrollment token retention cleanup failed: %v", err)
 			}
 		})
+
+		app.Cron().Add("worker_command_retention", "* * * * *", func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := workerSvc.PurgeExpiredCommands(ctx); err != nil {
+				log.Printf("[cron] worker command retention cleanup failed: %v", err)
+			}
+		})
+		app.Cron().Add("pending_stack_reconcile_retry", "* * * * *", func() {
+			scheduler.TriggerPendingReconciles("")
+		})
+		app.Cron().Add("stack_history_retention", "15 3 * * *", scheduler.RunStackRetention)
 
 		return se.Next()
 	})

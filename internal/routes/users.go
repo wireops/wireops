@@ -15,7 +15,9 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/mailer"
 	"github.com/pocketbase/pocketbase/tools/router"
+	"github.com/pocketbase/pocketbase/tools/types"
 
+	"github.com/wireops/wireops/internal/auth"
 	"github.com/wireops/wireops/internal/config"
 	"github.com/wireops/wireops/internal/rbac"
 )
@@ -129,7 +131,7 @@ func handleCreateInvite(app core.App) func(*core.RequestEvent) error {
 		invite := core.NewRecord(col)
 		invite.Set("email", body.Email)
 		invite.Set("role", role)
-		invite.Set("token", token)
+		invite.Set("token", auth.HashInviteToken(token))
 		invite.Set("expires_at", time.Now().UTC().Add(24*time.Hour))
 		invite.Set("used", false)
 		if e.Auth != nil {
@@ -174,7 +176,7 @@ func handleValidateInvite(app core.App) func(*core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "token is required"})
 		}
 
-		invites, err := app.FindAllRecords("invites", dbx.HashExp{"token": token})
+		invites, err := app.FindAllRecords("invites", dbx.HashExp{"token": auth.HashInviteToken(token)})
 		if err != nil || len(invites) == 0 {
 			return e.JSON(http.StatusNotFound, map[string]string{"error": "invalid or expired invite"})
 		}
@@ -212,7 +214,7 @@ func handleAcceptInvite(app core.App) func(*core.RequestEvent) error {
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "passwords do not match"})
 		}
 
-		invites, err := app.FindAllRecords("invites", dbx.HashExp{"token": body.Token})
+		invites, err := app.FindAllRecords("invites", dbx.HashExp{"token": auth.HashInviteToken(body.Token)})
 		if err != nil || len(invites) == 0 {
 			return e.JSON(http.StatusNotFound, map[string]string{"error": "invalid or expired invite"})
 		}
@@ -252,6 +254,12 @@ func handleAcceptInvite(app core.App) func(*core.RequestEvent) error {
 
 		return e.JSON(http.StatusCreated, map[string]string{"status": "created"})
 	}
+}
+
+func PurgeExpiredInvites(app core.App) error {
+	_, err := app.DB().NewQuery("DELETE FROM invites WHERE expires_at != '' AND expires_at <= {:now}").
+		Bind(dbx.Params{"now": types.NowDateTime()}).Execute()
+	return err
 }
 
 func handleUpdateUser(app core.App) func(*core.RequestEvent) error {

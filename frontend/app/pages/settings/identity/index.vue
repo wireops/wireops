@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted } from 'vue'
 import { usePaginatedList } from '../../../composables/usePaginatedList'
+import { parseApiKeyExpiration } from '../../../utils/apiKeyExpiration'
 
 const { $pb } = useNuxtApp()
 const toast = useToast()
@@ -178,13 +179,35 @@ async function updateUserRole(user: any, role: string) {
 }
 
 // --- Service Accounts & API Keys ---
-const serviceAccounts = ref<any[]>([])
+type ServiceAccountKey = {
+  revoked: boolean
+  expires_at: string
+  key_prefix: string
+  created: string
+  last_used_at: string
+}
+
+type ServiceAccount = {
+  id: string
+  name: string
+  enabled: boolean
+  role: string
+  description?: string
+  created_by_email?: string
+  key?: ServiceAccountKey | null
+}
+
+const serviceAccounts = ref<ServiceAccount[]>([])
 const serviceAccountsLoading = ref(false)
 const showCreateServiceAccountModal = ref(false)
 const createSAModalRef = ref<any>(null)
 const createdApiKey = ref('')
 const showApiKeyModal = ref(false)
 const targetAccountName = ref('')
+const showIssueKeyModal = ref(false)
+const keyAccount = ref<{ id: string; name: string } | null>(null)
+const keyExpiration = ref('')
+const issueKeyLoading = ref(false)
 const saSearchQuery = ref('')
 const showDisabledSAs = ref(false)
 const openApiKeys = ref<Record<string, boolean>>({})
@@ -236,7 +259,7 @@ async function loadServiceAccounts() {
   }
 }
 
-async function createServiceAccount(payload: { name: string; description: string; role: string }) {
+async function createServiceAccount(payload: { name: string; description: string; role: string; expires_at?: string }) {
   try {
     const data = await apiFetch('/api/custom/service-accounts', {
       method: 'POST',
@@ -254,12 +277,23 @@ async function createServiceAccount(payload: { name: string; description: string
   }
 }
 
-async function issueApiKey(account: any) {
+function beginIssueApiKey(account: { id: string; name: string }) {
+  keyAccount.value = account
+  keyExpiration.value = ''
+  showIssueKeyModal.value = true
+}
+
+async function issueApiKey() {
+  const account = keyAccount.value
+  if (!account || issueKeyLoading.value) return
+  issueKeyLoading.value = true
   try {
+    const expiration = parseApiKeyExpiration(keyExpiration.value)
     const data = await apiFetch(`/api/custom/service-accounts/${account.id}/keys`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ expires_at: expiration }),
     })
+    showIssueKeyModal.value = false
     createdApiKey.value = data.api_key
     targetAccountName.value = account.name
     showApiKeyModal.value = true
@@ -267,8 +301,43 @@ async function issueApiKey(account: any) {
     toast.add({ title: 'API key issued', color: 'success' })
   } catch (e: any) {
     toast.add({ title: 'Failed to issue API key', description: e?.message, color: 'error' })
+  } finally {
+    issueKeyLoading.value = false
   }
 }
+
+const apiKeyClock = ref(Date.now())
+const maxTimeoutMs = 2_147_483_647
+
+function apiKeyExpirationTime(key: ServiceAccount['key']): number {
+  if (!key || key.revoked) return 0
+  if (!key.expires_at || key.expires_at.startsWith('0001')) return Infinity
+  return Date.parse(key.expires_at.replace(' ', 'T'))
+}
+
+function apiKeyIsActive(key: ServiceAccount['key']) {
+  return apiKeyExpirationTime(key) > apiKeyClock.value
+}
+
+watch(serviceAccounts, (accounts, _, onCleanup) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  function scheduleExpiration() {
+    const now = Date.now()
+    apiKeyClock.value = now
+    let nextExpiration = Infinity
+    for (const account of accounts) {
+      const expiration = apiKeyExpirationTime(account.key)
+      if (expiration > now && expiration < nextExpiration) nextExpiration = expiration
+    }
+    if (Number.isFinite(nextExpiration)) {
+      timer = setTimeout(scheduleExpiration, Math.min(nextExpiration - now, maxTimeoutMs))
+    }
+  }
+
+  scheduleExpiration()
+  onCleanup(() => clearTimeout(timer))
+})
 
 const showRevokeKeyModal = ref(false)
 const saToRevokeKey = ref<any>(null)
@@ -478,7 +547,7 @@ onMounted(() => {
                       />
                       <UBadge :label="account.role.toUpperCase()" color="primary" variant="subtle" size="sm" />
                       <UBadge
-                        v-if="account.key && !account.key.revoked"
+                        v-if="apiKeyIsActive(account.key)"
                         label="API Key Issued"
                         color="success"
                         variant="subtle"
@@ -555,7 +624,7 @@ onMounted(() => {
                     </div>
                   </div>
                   <div class="flex items-center justify-between border-t border-gray-50 dark:border-gray-900/50 pt-2">
-                    <template v-if="account.key && !account.key.revoked">
+                    <template v-if="apiKeyIsActive(account.key)">
                       <span class="text-[10px] text-gray-400 dark:text-gray-500">Revoking this key disables access immediately.</span>
                       <UButton
                         size="xs"
@@ -574,7 +643,7 @@ onMounted(() => {
                         label="Create Key"
                         icon="i-lucide-key-round"
                         :disabled="!account.enabled"
-                        @click="issueApiKey(account)"
+                        @click="beginIssueApiKey(account)"
                       />
                     </template>
                   </div>
@@ -592,6 +661,20 @@ onMounted(() => {
             @submit="createServiceAccount"
             @cancel="showCreateServiceAccountModal = false"
           />
+        </template>
+      </UModal>
+
+      <UModal v-model:open="showIssueKeyModal" title="Create API Key" :dismissible="!issueKeyLoading">
+        <template #body>
+          <form class="space-y-4" @submit.prevent="issueApiKey">
+            <UFormField label="API key expiration" description="Optional. Uses your local time.">
+              <AppTextInput v-model="keyExpiration" type="datetime-local" :disabled="issueKeyLoading" />
+            </UFormField>
+            <div class="flex justify-end gap-2">
+              <CancelButton :disabled="issueKeyLoading" @click="showIssueKeyModal = false" />
+              <UButton type="submit" label="Create Key" :loading="issueKeyLoading" />
+            </div>
+          </form>
         </template>
       </UModal>
 

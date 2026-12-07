@@ -20,6 +20,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 	"github.com/robfig/cron/v3"
 
 	"github.com/wireops/wireops/internal/audit"
@@ -393,7 +394,12 @@ func runIDs(runID string) []string {
 // Completion is delivered via HandleJobCompleted when the worker pushes MsgJobCompleted.
 func (s *Scheduler) dispatchToWorker(ctx context.Context, runID, jobID, trigger, workerID string, p jobRunParams) {
 	containerName := "wireops-job-" + runID
-	if err := s.patchJobRunMeta(runID, containerName, p.commitSHA); err != nil {
+	timeout, _ := time.ParseDuration(p.def.Resources.Timeout)
+	timeoutSecs := int(timeout.Seconds())
+	if timeoutSecs <= 0 {
+		timeoutSecs = int(protocol.DefaultJobTimeout / time.Second)
+	}
+	if err := s.patchJobRunMeta(runID, containerName, p.commitSHA, timeoutSecs); err != nil {
 		log.Printf("[jobscheduler] dispatchToWorker: failed to persist metadata job=%s run=%s: %v", jobID, runID, err)
 		if updateErr := s.updateJobRun(runID, "error", err.Error(), 0, 0, 0); updateErr != nil {
 			log.Printf("[jobscheduler] dispatchToWorker: failed to mark metadata error run=%s: %v", runID, updateErr)
@@ -447,14 +453,6 @@ func (s *Scheduler) dispatchToWorker(ctx context.Context, runID, jobID, trigger,
 			log.Printf("[jobscheduler] dispatchToWorker: failed to persist registry auth error run=%s: %v", runID, updateErr)
 		}
 		return
-	}
-
-	var timeoutSecs int
-	if p.def.Resources.Timeout != "" {
-		d, err := time.ParseDuration(p.def.Resources.Timeout)
-		if err == nil {
-			timeoutSecs = int(d.Seconds())
-		}
 	}
 
 	dispatchStart := time.Now()
@@ -550,18 +548,17 @@ func (s *Scheduler) HandleJobCompleted(msg protocol.JobCompletedMessage) {
 	}
 }
 
-// maxJobRunDuration is the wall-clock ceiling for a single job run.
-// Any run still in "running" after this duration is considered lost.
-const maxJobRunDuration = time.Hour
+// Leave room for a worker to report completion after its execution timeout.
+// Keep the historical one-hour recovery window for shorter jobs.
+const minForgottenRunAge = time.Hour
+const jobCompletionGrace = 5 * time.Minute
 
 // maxJobRunPendingDuration is the time limit for a job to remain in "pending" status.
 // If it remains "pending" longer than this, it is assumed the dispatch failed.
 const maxJobRunPendingDuration = 15 * time.Minute
 
-// MarkForgottenRuns finds every job_run that has been in "running" state for
-// longer than maxJobRunDuration and marks it as "forgotten". It also finds
-// any job_run stuck in "pending" for more than maxJobRunPendingDuration
-// and marks it as "error".
+// MarkForgottenRuns marks running jobs past their completion window as forgotten
+// and pending jobs that never dispatched as errors.
 func (s *Scheduler) MarkForgottenRuns() error {
 	var firstErr error
 
@@ -575,7 +572,7 @@ func (s *Scheduler) MarkForgottenRuns() error {
 }
 
 func (s *Scheduler) reconcileRunningRuns(firstErr *error) error {
-	runningCutoff := time.Now().Add(-maxJobRunDuration)
+	now := time.Now()
 	runningRecords, err := s.app.FindAllRecords("job_runs",
 		dbx.HashExp{"status": "running"},
 	)
@@ -584,13 +581,13 @@ func (s *Scheduler) reconcileRunningRuns(firstErr *error) error {
 	}
 
 	for _, rec := range runningRecords {
-		s.reconcileSingleRunningRun(rec, runningCutoff, firstErr)
+		s.reconcileSingleRunningRun(rec, now, firstErr)
 	}
 	return nil
 }
 
-func (s *Scheduler) reconcileSingleRunningRun(rec *core.Record, cutoff time.Time, firstErr *error) {
-	if !rec.GetDateTime("updated").Time().Before(cutoff) {
+func (s *Scheduler) reconcileSingleRunningRun(rec *core.Record, now time.Time, firstErr *error) {
+	if now.Sub(rec.GetDateTime("updated").Time()) < minForgottenRunAge {
 		return
 	}
 	s.runMu.Lock()
@@ -605,11 +602,14 @@ func (s *Scheduler) reconcileSingleRunningRun(rec *core.Record, cutoff time.Time
 		return
 	}
 	rec = freshRec
+	timeoutMs := s.getJobTimeoutMs(rec)
+	maxAgeMs := max(minForgottenRunAge.Milliseconds(), timeoutMs+jobCompletionGrace.Milliseconds())
+	if now.Sub(rec.GetDateTime("updated").Time()).Milliseconds() < maxAgeMs {
+		return
+	}
 
 	rec.Set("status", "forgotten")
-	rec.Set("output", "job forgotten: still running after 1 hour with no completion signal")
-
-	timeoutMs := s.getJobTimeoutMs(rec)
+	rec.Set("output", "job forgotten: run exceeded its completion window without a completion signal")
 	rec.Set("execution_time_ms", timeoutMs)
 
 	if err := s.app.Save(rec); err != nil {
@@ -618,7 +618,7 @@ func (s *Scheduler) reconcileSingleRunningRun(rec *core.Record, cutoff time.Time
 			*firstErr = fmt.Errorf("mark forgotten running run=%s: %w", rec.Id, err)
 		}
 	} else {
-		log.Printf("[jobscheduler] run %s marked forgotten (started >1h ago)", rec.Id)
+		log.Printf("[jobscheduler] run %s marked forgotten after %dms without completion", rec.Id, maxAgeMs)
 	}
 }
 
@@ -781,6 +781,15 @@ func (s *Scheduler) createJobRun(jobID, workerID, trigger, status string, output
 		return "", err
 	}
 	return rec.Id, nil
+}
+
+func PurgeExpiredRuns(app core.App) error {
+	_, err := app.DB().NewQuery(`
+		DELETE FROM job_runs
+		WHERE status IN ('success', 'error', 'stalled', 'forgotten')
+		  AND expires_at != '' AND expires_at <= {:now}
+	`).Bind(dbx.Params{"now": types.NowDateTime()}).Execute()
+	return err
 }
 
 func (s *Scheduler) setScheduledJobStatus(jobID, status string) error {
@@ -1029,14 +1038,15 @@ func (s *Scheduler) repoHeadSHA(repoID string) string {
 	return sha
 }
 
-// patchJobRunMeta stores the container name and commit SHA on an existing job_run record.
-func (s *Scheduler) patchJobRunMeta(runID, containerName, commitSHA string) error {
+// patchJobRunMeta stores the container name, commit SHA and dispatched timeout.
+func (s *Scheduler) patchJobRunMeta(runID, containerName, commitSHA string, timeoutSeconds int) error {
 	rec, err := s.app.FindRecordById("job_runs", runID)
 	if err != nil {
 		return fmt.Errorf("patch job_run metadata run=%s: %w", runID, err)
 	}
 	rec.Set("container_name", containerName)
 	rec.Set("commit_sha", commitSHA)
+	rec.Set("timeout_seconds", timeoutSeconds)
 	if err := s.app.Save(rec); err != nil {
 		return fmt.Errorf("patch job_run metadata run=%s: %w", runID, err)
 	}
@@ -1090,27 +1100,30 @@ func (s *Scheduler) HandleWorkerDisconnect(workerID string) error {
 	return firstErr
 }
 
-// getJobTimeoutMs parses job.yaml and extracts the timeout in milliseconds, defaulting to 10 minutes.
+// getJobTimeoutMs uses the dispatched timeout. Older runs fall back to job.yaml.
 func (s *Scheduler) getJobTimeoutMs(rec *core.Record) int64 {
+	if seconds := rec.GetInt("timeout_seconds"); seconds > 0 {
+		return int64(seconds) * 1000
+	}
 	jobID := rec.GetString("job")
 	if jobID == "" {
-		return 600000 // default 10m in ms
+		return protocol.DefaultJobTimeout.Milliseconds()
 	}
 	jobRec, err := s.app.FindRecordById("scheduled_jobs", jobID)
 	if err != nil {
-		return 600000
+		return protocol.DefaultJobTimeout.Milliseconds()
 	}
 	repoID := jobRec.GetString("repository")
 	jobFile := jobRec.GetString("job_file")
 	def, err := job.ParseJobFile(s.repoWorkspace, repoID, jobFile)
 	if err != nil {
-		return 600000
+		return protocol.DefaultJobTimeout.Milliseconds()
 	}
 	if def.Resources.Timeout != "" {
 		d, err := time.ParseDuration(def.Resources.Timeout)
-		if err == nil {
+		if err == nil && d >= time.Second {
 			return d.Milliseconds()
 		}
 	}
-	return 600000 // default 10m in ms
+	return protocol.DefaultJobTimeout.Milliseconds()
 }

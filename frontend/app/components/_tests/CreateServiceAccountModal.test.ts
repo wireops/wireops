@@ -56,4 +56,22 @@ describe('CreateServiceAccountModal', () => {
       role: 'viewer',
     })
   })
+
+  it('rejects past key expirations and sends valid dates in UTC', async () => {
+    const wrapper = mount(CreateServiceAccountModal, { global: { stubs } })
+    const inputs = wrapper.findAll('input')
+    await inputs[0].setValue('CI deployer')
+    await inputs[1].setValue('Used by CI')
+    await inputs[2].setValue('2000-01-01T12:00')
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('submit')).toBeUndefined()
+    expect(wrapper.text()).toContain('Choose a future expiration date')
+
+    const future = '2099-01-01T12:00'
+    await inputs[2].setValue(future)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('submit')?.[0]?.[0]).toMatchObject({
+      expires_at: new Date(future).toISOString(),
+    })
+  })
 })

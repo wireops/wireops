@@ -12,6 +12,7 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 )
 
 const (
@@ -174,16 +175,9 @@ func retentionDays(app core.App, field string, fallback int) int {
 }
 
 func PurgeExpired(app core.App) error {
-	now := time.Now()
-	if _, err := app.DB().NewQuery("DELETE FROM audit_logs WHERE expires_at < {:now}").
-		Bind(dbx.Params{"now": now}).Execute(); err != nil {
-		return err
-	}
-	if _, err := app.DB().NewQuery("DELETE FROM job_runs WHERE expires_at < {:now}").
-		Bind(dbx.Params{"now": now}).Execute(); err != nil {
-		return err
-	}
-	return nil
+	_, err := app.DB().NewQuery("DELETE FROM audit_logs WHERE expires_at != '' AND expires_at <= {:now}").
+		Bind(dbx.Params{"now": types.NowDateTime()}).Execute()
+	return err
 }
 
 type statusRecorder struct {

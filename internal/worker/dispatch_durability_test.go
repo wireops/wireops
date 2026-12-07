@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -80,8 +82,9 @@ func TestDispatchConnectedWorkerSetsMessageIDAndSucceeds(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		res, err := server.Dispatch(context.Background(), workerID, protocol.DeployCommand{
-			CommandID: "cmd-connected-1",
-			StackID:   "stack-1",
+			CommandID:       "cmd-connected-1",
+			StackID:         "stack-1",
+			RegistryAuthB64: "registry-fixture",
 		})
 		resultCh <- res
 		errCh <- err
@@ -100,6 +103,9 @@ func TestDispatchConnectedWorkerSetsMessageIDAndSucceeds(t *testing.T) {
 	if cmd.MessageID == "" {
 		t.Fatal("expected a non-empty message_id on the dispatched deploy command")
 	}
+	if cmd.RegistryAuthB64 != "registry-fixture" {
+		t.Fatal("worker must still receive the original command")
+	}
 
 	sendResult(t, conn, protocol.CommandResult{CommandID: "cmd-connected-1", Output: "ok"})
 
@@ -113,6 +119,52 @@ func TestDispatchConnectedWorkerSetsMessageIDAndSucceeds(t *testing.T) {
 	}
 	if err := <-errCh; err != nil {
 		t.Fatalf("Dispatch returned error: %v", err)
+	}
+
+	record, err := app.FindFirstRecordByData("worker_commands", "command_id", cmd.CommandID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"payload", "result"} {
+		var value any
+		if err := record.UnmarshalJSONField(field, &value); err != nil || value != nil {
+			t.Fatalf("command history persisted %s: %v", field, err)
+		}
+	}
+
+	for _, probe := range []struct {
+		id   string
+		kind protocol.MessageType
+		cmd  any
+	}{
+		{"inspect", protocol.MsgInspect, protocol.InspectCommand{CommandID: "inspect"}},
+		{"metrics", protocol.MsgGetMetrics, protocol.GetMetricsCommand{CommandID: "metrics"}},
+	} {
+		go func() {
+			res, err := server.Dispatch(t.Context(), workerID, probe.cmd)
+			resultCh <- res
+			errCh <- err
+		}()
+		env := readEnvelope(t, conn)
+		if env.Type == protocol.MsgDeploy {
+			// The initial reconnect replay can race the first dispatch.
+			env = readEnvelope(t, conn)
+		}
+		if env.Type != probe.kind {
+			t.Fatalf("received %s, want %s", env.Type, probe.kind)
+		}
+		sendResult(t, conn, protocol.CommandResult{CommandID: probe.id, Output: "ok"})
+		select {
+		case <-resultCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("probe did not return")
+		}
+		if err := <-errCh; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.FindFirstRecordByData("worker_commands", "command_id", probe.id); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("probe %s created command history: %v", probe.id, err)
+		}
 	}
 }
 

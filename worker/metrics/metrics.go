@@ -7,26 +7,29 @@ import (
 )
 
 var (
-	ConnAttempts         uint64
-	Connected            int64
-	QueuedTasks        int64
-	TasksDeploy        uint64
-	TasksRedeploy      uint64
-	TasksTeardown      uint64
-	TasksProbe         uint64
-	TasksInspect       uint64
-	TasksSuccess       uint64
-	TasksError         uint64
-	TasksDurationSumNs uint64
-	JobsTotal          uint64
-	JobsSuccess        uint64
-	JobsError          uint64
-	JobsDurationSumNs  uint64
-	DroppedMessagesTotal uint64
-	FlushAttemptsTotal uint64
-	FlushAckedTotal    uint64
-	FlushFailedTotal   uint64
-	OverloadRejectsTotal uint64
+	ConnAttempts              uint64
+	Connected                 int64
+	QueuedTasks               int64
+	TasksDeploy               uint64
+	TasksRedeploy             uint64
+	TasksTeardown             uint64
+	TasksProbe                uint64
+	TasksInspect              uint64
+	TasksSuccess              uint64
+	TasksError                uint64
+	TasksDurationSumNs        uint64
+	JobsTotal                 uint64
+	JobsSuccess               uint64
+	JobsError                 uint64
+	JobsDurationSumNs         uint64
+	DroppedMessagesTotal      uint64
+	FlushAttemptsTotal        uint64
+	FlushAckedTotal           uint64
+	FlushFailedTotal          uint64
+	SpoolOldestPendingSeconds int64
+	SpoolQuarantined          int64
+	SpoolQuarantineRemoved    uint64
+	OverloadRejectsTotal      uint64
 )
 
 func Serialize(concurrencyLimit, activeTasksCount, activeJobsCount, qEnvLen, qJobsLen int) string {
@@ -79,6 +82,9 @@ func Serialize(concurrencyLimit, activeTasksCount, activeJobsCount, qEnvLen, qJo
 	writeMetric("wireops_worker_flush_attempts_total", "Total spool flush send attempts", "counter", atomic.LoadUint64(&FlushAttemptsTotal))
 	writeMetric("wireops_worker_flush_acked_total", "Total spool messages acknowledged by the server", "counter", atomic.LoadUint64(&FlushAckedTotal))
 	writeMetric("wireops_worker_flush_failed_total", "Total spool flush failures", "counter", atomic.LoadUint64(&FlushFailedTotal))
+	writeMetric("wireops_worker_spool_oldest_pending_seconds", "Age of the oldest pending spool message at the last sweep", "gauge", atomic.LoadInt64(&SpoolOldestPendingSeconds))
+	writeMetric("wireops_worker_spool_quarantined", "Quarantined spool files at the last sweep", "gauge", atomic.LoadInt64(&SpoolQuarantined))
+	writeMetric("wireops_worker_spool_quarantine_removed_total", "Expired spool quarantine files removed", "counter", atomic.LoadUint64(&SpoolQuarantineRemoved))
 	writeMetric("wireops_worker_overload_rejections_total", "Total commands rejected because the worker was overloaded", "counter", atomic.LoadUint64(&OverloadRejectsTotal))
 
 	return sb.String()

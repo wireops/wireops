@@ -1,6 +1,9 @@
 package tools
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"sync"
 	"time"
 )
@@ -14,10 +17,11 @@ import (
 // caller's own role and capabilities, so a shared entry would report one key's
 // permissions to another.
 type ttlCache struct {
-	ttl time.Duration
+	ttl     time.Duration
+	hashKey []byte
 
 	mu      sync.Mutex
-	entries map[string]ttlEntry
+	entries map[[sha256.Size]byte]ttlEntry
 }
 
 type ttlEntry struct {
@@ -27,7 +31,15 @@ type ttlEntry struct {
 }
 
 func newTTLCache(ttl time.Duration) *ttlCache {
-	return &ttlCache{ttl: ttl, entries: make(map[string]ttlEntry)}
+	return &ttlCache{ttl: ttl, hashKey: []byte(rand.Text()), entries: make(map[[sha256.Size]byte]ttlEntry)}
+}
+
+func (c *ttlCache) keyDigest(key string) [sha256.Size]byte {
+	mac := hmac.New(sha256.New, c.hashKey)
+	mac.Write([]byte(key))
+	var digest [sha256.Size]byte
+	mac.Sum(digest[:0])
+	return digest
 }
 
 func (c *ttlCache) get(key string) (map[string]interface{}, bool) {
@@ -40,8 +52,13 @@ func (c *ttlCache) get(key string) (map[string]interface{}, bool) {
 func (c *ttlCache) getWithAge(key string) (map[string]interface{}, time.Duration, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	entry, ok := c.entries[key]
-	if !ok || time.Now().After(entry.expires) {
+	hash := c.keyDigest(key)
+	entry, ok := c.entries[hash]
+	if !ok {
+		return nil, 0, false
+	}
+	if !time.Now().Before(entry.expires) {
+		delete(c.entries, hash)
 		return nil, 0, false
 	}
 	return entry.value, time.Since(entry.storedAt), true
@@ -59,5 +76,5 @@ func (c *ttlCache) put(key string, value map[string]interface{}) {
 			delete(c.entries, k)
 		}
 	}
-	c.entries[key] = ttlEntry{value: value, storedAt: now, expires: now.Add(c.ttl)}
+	c.entries[c.keyDigest(key)] = ttlEntry{value: value, storedAt: now, expires: now.Add(c.ttl)}
 }

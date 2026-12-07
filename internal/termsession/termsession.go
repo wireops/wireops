@@ -6,15 +6,19 @@
 package termsession
 
 import (
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/types"
 
@@ -240,21 +244,78 @@ func CloseRecord(app core.App, sessionID string, exitCode int) {
 // shape but needs a file delete per row (transcripts aren't in SQLite), so
 // it can't be a single DELETE statement.
 func PurgeExpired(app core.App) error {
-	records, err := app.FindRecordsByFilter(collectionName, "expires_at < {:now}", "", 0, 0, map[string]any{"now": types.NowDateTime()})
+	now := types.NowDateTime()
+	records, err := app.FindRecordsByFilter(collectionName, "expires_at != '' && expires_at <= {:now}", "", 0, 0, map[string]any{"now": now})
 	if err != nil {
 		return fmt.Errorf("find expired terminal sessions: %w", err)
 	}
 
+	var errs []error
 	for _, rec := range records {
+		if sessionActive(rec.GetString("session_id")) {
+			continue
+		}
 		path := rec.GetString("transcript_path")
 		if path != "" {
 			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-				log.Printf("[termsession] failed to remove transcript %s: %v", path, err)
+				errs = append(errs, fmt.Errorf("remove transcript for session %s: %w", rec.Id, err))
+				continue
 			}
 		}
 		if err := app.Delete(rec); err != nil {
-			log.Printf("[termsession] failed to delete session record %s: %v", rec.Id, err)
+			errs = append(errs, fmt.Errorf("delete session record %s: %w", rec.Id, err))
 		}
 	}
-	return nil
+	if err := purgeOrphanTranscripts(app, now.Time().AddDate(0, 0, -RetentionDays(app))); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func sessionActive(sessionID string) bool {
+	startMu.Lock()
+	defer startMu.Unlock()
+	_, active := starts[sessionID]
+	return active
+}
+
+// A transcript may outlive its row after a failed write or an older cleanup.
+// Use the normal retention window to give transient states time to settle.
+func purgeOrphanTranscripts(app core.App, cutoff time.Time) error {
+	dir := StorageDir()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, entry := range entries {
+		name := entry.Name()
+		id, err := uuid.Parse(strings.TrimSuffix(name, ".cast"))
+		if err != nil || name != id.String()+".cast" || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			if !os.IsNotExist(err) {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if !info.ModTime().Before(cutoff) || sessionActive(id.String()) {
+			continue
+		}
+		if _, err := app.FindFirstRecordByFilter(collectionName, "session_id = {:id}", map[string]any{"id": id.String()}); !errors.Is(err, sql.ErrNoRows) {
+			if err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

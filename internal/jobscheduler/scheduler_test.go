@@ -264,6 +264,7 @@ func ensureJobSchedulerCollections(t *testing.T, app core.App) {
 	runs.Fields.Add(&core.SelectField{Name: "status", Values: []string{"pending", "running", "success", "error", "stalled", "forgotten"}})
 	runs.Fields.Add(&core.TextField{Name: "output"})
 	runs.Fields.Add(&core.NumberField{Name: "duration_ms"})
+	runs.Fields.Add(&core.NumberField{Name: "timeout_seconds"})
 	runs.Fields.Add(&core.DateField{Name: "expires_at"})
 	runs.Fields.Add(&core.TextField{Name: "container_name"})
 	runs.Fields.Add(&core.TextField{Name: "commit_sha"})
@@ -447,6 +448,22 @@ func TestMarkForgottenRunsStuckPending(t *testing.T) {
 		"trigger": "manual",
 	})
 
+	run4 := mustCreateRecord(t, app, "job_runs", map[string]any{
+		"job":             jobRec.Id,
+		"worker":          worker.Id,
+		"status":          "running",
+		"trigger":         "manual",
+		"timeout_seconds": 3 * 60 * 60,
+		"expires_at":      time.Now().Add(-time.Hour),
+	})
+	updateJobRunTime(t, app, run4.Id, -2*time.Hour)
+	completed := mustCreateRecord(t, app, "job_runs", map[string]any{
+		"job":        jobRec.Id,
+		"status":     "success",
+		"trigger":    "manual",
+		"expires_at": time.Now().Add(-time.Hour),
+	})
+
 	s := NewScheduler(app, fakeJobDispatcher{workers: []string{worker.Id}}, config.GetReposWorkspace())
 
 	if err := s.MarkForgottenRuns(); err != nil {
@@ -469,6 +486,17 @@ func TestMarkForgottenRunsStuckPending(t *testing.T) {
 	ref3, _ := app.FindRecordById("job_runs", run3.Id)
 	if got := ref3.GetString("status"); got != "pending" {
 		t.Errorf("run3 status = %q, want pending", got)
+	}
+
+	if err := PurgeExpiredRuns(app); err != nil {
+		t.Fatal(err)
+	}
+	ref4, err := app.FindRecordById("job_runs", run4.Id)
+	if err != nil || ref4.GetString("status") != "running" {
+		t.Fatalf("long active run must survive the sweep and retention: %v %v", ref4, err)
+	}
+	if _, err := app.FindRecordById("job_runs", completed.Id); err == nil {
+		t.Fatal("expired completed run survived retention")
 	}
 }
 

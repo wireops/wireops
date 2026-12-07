@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
@@ -239,10 +240,27 @@ func TestIssueAndRevokeAPIKeyEmbedded(t *testing.T) {
 		t.Fatal("expected key_last_used_at to be populated after auth")
 	}
 
-	// Rotate key to verify key_last_used_at is reset
-	reqRotate := httptest.NewRequest(http.MethodPost, "/api/custom/service-accounts/"+sa.Id+"/keys", nil)
+	// An invalid rotation must leave the working key in place.
+	reqInvalid := httptest.NewRequest(http.MethodPost, "/api/custom/service-accounts/"+sa.Id+"/keys", strings.NewReader(`{"expires_at":"2000-01-01T00:00:00Z"}`))
+	recInvalid := httptest.NewRecorder()
+	mux.ServeHTTP(recInvalid, reqInvalid)
+	if recInvalid.Code != http.StatusBadRequest {
+		t.Fatalf("past expiration returned %d: %s", recInvalid.Code, recInvalid.Body.String())
+	}
+	unchanged, err := app.FindRecordById("service_accounts", sa.Id)
+	if err != nil || unchanged.GetString("key_hash") != reloaded.GetString("key_hash") {
+		t.Fatalf("invalid rotation changed the key: %v", err)
+	}
+
+	// Rotate with a future expiry and verify key_last_used_at is reset.
+	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	reqRotate := httptest.NewRequest(http.MethodPost, "/api/custom/service-accounts/"+sa.Id+"/keys", strings.NewReader(`{"expires_at":"`+expiry.Format(time.RFC3339)+`"}`))
 	recRotate := httptest.NewRecorder()
 	mux.ServeHTTP(recRotate, reqRotate)
+	rotated, err := app.FindRecordById("service_accounts", sa.Id)
+	if err != nil || !rotated.GetDateTime("key_expires_at").Time().Equal(expiry) {
+		t.Fatalf("rotation did not store the requested expiry: %v", err)
+	}
 	if recRotate.Code != http.StatusCreated {
 		t.Fatalf("expected 201 for key rotation, got %d: %s", recRotate.Code, recRotate.Body.String())
 	}

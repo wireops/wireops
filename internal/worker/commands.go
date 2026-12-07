@@ -7,34 +7,20 @@ import (
 
 	"github.com/pocketbase/dbx"
 	"github.com/pocketbase/pocketbase/core"
+	"github.com/pocketbase/pocketbase/tools/types"
 
 	"github.com/wireops/wireops/internal/contextutil"
 )
 
-// LogCommandStart creates or updates a worker_commands record for a dispatch
-// attempt. idempotencyKey stays stable across redelivery attempts of the same
-// logical command (defaults to commandID); messageID identifies this specific
-// delivery attempt and is used to correlate the worker's receipt ack.
-func (s *Service) LogCommandStart(ctx context.Context, workerID, commandID, commandType string, payload interface{}) (*core.Record, error) {
-	return s.logCommandDispatch(ctx, workerID, commandID, commandID, "", commandType, payload)
-}
-
-// LogCommandDispatch is the durable-queue variant of LogCommandStart: it lets
-// callers pass an explicit messageID (unique per delivery attempt) and
-// idempotencyKey (stable across redeliveries of the same logical command).
-// Each call bumps attempt_count so retries/redispatches after reconnect are
-// distinguishable from the first attempt.
-func (s *Service) LogCommandDispatch(ctx context.Context, workerID, commandID, idempotencyKey, messageID, commandType string, payload interface{}) (*core.Record, error) {
+// LogCommandDispatch saves delivery metadata. The dispatch envelope stays in
+// memory for reconnect replay and may contain credentials.
+func (s *Service) LogCommandDispatch(ctx context.Context, workerID, commandID, idempotencyKey, messageID, commandType string) (*core.Record, error) {
 	if idempotencyKey == "" {
 		idempotencyKey = commandID
 	}
-	return s.logCommandDispatch(ctx, workerID, commandID, idempotencyKey, messageID, commandType, payload)
-}
-
-func (s *Service) logCommandDispatch(ctx context.Context, workerID, commandID, idempotencyKey, messageID, commandType string, payload interface{}) (*core.Record, error) {
 	collection, err := s.app.FindCollectionByNameOrId("worker_commands")
 	if err != nil {
-		return nil, fmt.Errorf("LogCommandStart: find collection failed: %w", err)
+		return nil, fmt.Errorf("LogCommandDispatch: find collection failed: %w", err)
 	}
 
 	var record *core.Record
@@ -56,7 +42,6 @@ func (s *Service) logCommandDispatch(ctx context.Context, workerID, commandID, i
 	record.Set("attempt_count", attemptCount)
 	record.Set("next_attempt_at", nil)
 	record.Set("expires_at", time.Now().AddDate(0, 0, 7)) // TTL: 7 days
-	record.Set("result", nil)
 	record.Set("duration_ms", 0)
 
 	if ctx != nil {
@@ -65,21 +50,18 @@ func (s *Service) logCommandDispatch(ctx context.Context, workerID, commandID, i
 		}
 	}
 
-	if payload != nil {
-		record.Set("payload", payload)
-	}
+	record.Set("payload", nil)
+	record.Set("result", nil)
 
 	if err := s.app.Save(record); err != nil {
-		return nil, fmt.Errorf("LogCommandStart: save failed: %w", err)
+		return nil, fmt.Errorf("LogCommandDispatch: save failed: %w", err)
 	}
 
 	return record, nil
 }
 
-// LogCommandQueued persists a command as queued (not yet sent over the wire,
-// e.g. because the worker is currently disconnected) so it survives a server
-// restart and can be replayed later.
-func (s *Service) LogCommandQueued(ctx context.Context, workerID, commandID, idempotencyKey, commandType string, payload interface{}, nextAttemptAt time.Time) (*core.Record, error) {
+// LogCommandQueued records a dispatch waiting for the worker to reconnect.
+func (s *Service) LogCommandQueued(ctx context.Context, workerID, commandID, idempotencyKey, commandType string, nextAttemptAt time.Time) (*core.Record, error) {
 	collection, err := s.app.FindCollectionByNameOrId("worker_commands")
 	if err != nil {
 		return nil, fmt.Errorf("LogCommandQueued: find collection failed: %w", err)
@@ -115,9 +97,8 @@ func (s *Service) LogCommandQueued(ctx context.Context, workerID, commandID, ide
 		}
 	}
 
-	if payload != nil {
-		record.Set("payload", payload)
-	}
+	record.Set("payload", nil)
+	record.Set("result", nil)
 
 	if err := s.app.Save(record); err != nil {
 		return nil, fmt.Errorf("LogCommandQueued: save failed: %w", err)
@@ -156,9 +137,9 @@ func (s *Service) LogCommandAck(messageID string) error {
 	return s.app.Save(record)
 }
 
-// LogCommandFinish updates the command with its final status ('success' or 'error'),
-// result payload (if any), and execution duration.
-func (s *Service) LogCommandFinish(commandID string, status string, result interface{}, durationMs int64) error {
+// LogCommandFinish records execution metadata. The result is delivered to the
+// caller in memory and can contain private container output.
+func (s *Service) LogCommandFinish(commandID string, status string, durationMs int64) error {
 	records, err := s.app.FindAllRecords("worker_commands", dbx.HashExp{"command_id": commandID})
 	if err != nil || len(records) == 0 {
 		return fmt.Errorf("LogCommandFinish: command %s not found", commandID)
@@ -168,9 +149,7 @@ func (s *Service) LogCommandFinish(commandID string, status string, result inter
 	record.Set("status", status)
 	record.Set("duration_ms", durationMs)
 	record.Set("next_attempt_at", nil)
-	if result != nil {
-		record.Set("result", result)
-	}
+	record.Set("result", nil)
 
 	return s.app.Save(record)
 }
@@ -187,4 +166,27 @@ func (s *Service) PendingCommandsForWorker(workerID string) ([]*core.Record, err
 		0,
 		dbx.Params{"worker": workerID},
 	)
+}
+
+// PurgeExpiredCommands bounds write transactions while draining the backlog.
+func (s *Service) PurgeExpiredCommands(ctx context.Context) error {
+	const batchSize = 2000
+	const maxBatches = 10
+	now := types.NowDateTime()
+	for range maxBatches {
+		result, err := s.app.DB().NewQuery(`
+			DELETE FROM worker_commands WHERE id IN (
+				SELECT id FROM worker_commands
+				WHERE status IN ('success', 'error', 'timed_out', 'cancelled')
+				  AND expires_at != '' AND expires_at <= {:now}
+				ORDER BY expires_at LIMIT {:limit}
+			)`).Bind(dbx.Params{"now": now, "limit": batchSize}).WithContext(ctx).Execute()
+		if err != nil {
+			return err
+		}
+		if count, err := result.RowsAffected(); err != nil || count < batchSize {
+			return err
+		}
+	}
+	return nil
 }

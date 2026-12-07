@@ -22,6 +22,14 @@ services:
       - TLS_CERT_FILE=${TLS_CERT_FILE:-}
       - TLS_KEY_FILE=${TLS_KEY_FILE:-}
       - TLS_DATA_DIR=${TLS_DATA_DIR:-/data/pb_data/tls}
+      - SYNC_LOG_RETENTION_MODE=${SYNC_LOG_RETENTION_MODE:-preview}
+      - SYNC_LOG_RETENTION_SUCCESS_DAYS=${SYNC_LOG_RETENTION_SUCCESS_DAYS:-30}
+      - SYNC_LOG_RETENTION_FAILURE_DAYS=${SYNC_LOG_RETENTION_FAILURE_DAYS:-90}
+      - SYNC_LOG_RETENTION_QUEUE_DAYS=${SYNC_LOG_RETENTION_QUEUE_DAYS:-7}
+      - SYNC_LOG_RETENTION_KEEP=${SYNC_LOG_RETENTION_KEEP:-10}
+      - STACK_REVISION_RETENTION_MODE=${STACK_REVISION_RETENTION_MODE:-preview}
+      - STACK_REVISION_RETENTION_DAYS=${STACK_REVISION_RETENTION_DAYS:-30}
+      - STACK_REVISION_RETENTION_KEEP=${STACK_REVISION_RETENTION_KEEP:-20}
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8090/api/health"]
       interval: 30s
@@ -41,10 +49,14 @@ services:
       - WORKER_TOKEN=${WORKER_TOKEN:-}
       - WORKER_TAGS=${WORKER_TAGS:-}
       - WORKER_STACK_DIR=/tmp/wireops-worker
+      - WORKER_SPOOL_DIR=/app/spool
+      - WORKER_SPOOL_QUARANTINE_DAYS=${WORKER_SPOOL_QUARANTINE_DAYS:-14}
+      - WORKER_SPOOL_PENDING_ALERT_HOURS=${WORKER_SPOOL_PENDING_ALERT_HOURS:-24}
       - HOSTNAME=${WORKER_HOSTNAME:-}
       - WORKER_TLS_SKIP_VERIFY=${WORKER_TLS_SKIP_VERIFY:-false}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
+      - worker-spool:/app/spool
     # Required on Linux when the socket is not world-accessible. Set this to
     # the socket's numeric group: stat -c '%g' /var/run/docker.sock
     group_add:
@@ -55,3 +67,6 @@ services:
       timeout: 3s
       start_period: 10s
       retries: 3
+
+volumes:
+  worker-spool:
