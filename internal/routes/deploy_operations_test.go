@@ -15,6 +15,7 @@ import (
 	"github.com/pocketbase/pocketbase/core"
 	"github.com/pocketbase/pocketbase/tools/router"
 
+	gitpkg "github.com/wireops/wireops/internal/git"
 	"github.com/wireops/wireops/internal/protocol"
 	wiresync "github.com/wireops/wireops/internal/sync"
 )
@@ -133,7 +134,8 @@ func TestDeployOperationReconcile(t *testing.T) {
 		t.Skip("Docker Compose CLI is required to render the test revision")
 	}
 	app := newSetupTestApp(t)
-	t.Setenv("REPOS_WORKSPACE", t.TempDir())
+	workspace := t.TempDir()
+	t.Setenv("REPOS_WORKSPACE", workspace)
 	t.Setenv("STACKS_STORAGE_PATH", t.TempDir())
 
 	remote := t.TempDir()
@@ -187,7 +189,7 @@ func TestDeployOperationReconcile(t *testing.T) {
 	}
 	await := func(id, state string) *core.Record {
 		t.Helper()
-		deadline := time.Now().Add(5 * time.Second)
+		deadline := time.Now().Add(12 * time.Second)
 		for {
 			op, err := app.FindRecordById(wiresync.DeployOperationsCollection, id)
 			if err != nil {
@@ -221,7 +223,42 @@ func TestDeployOperationReconcile(t *testing.T) {
 		busy.GetString("busy_sync_log_id") == "" || busy.GetString("sync_log") != "" {
 		t.Fatalf("busy identified the wrong execution: %v", busy.PublicExport())
 	}
+	other := createTestStackWithWebhookSecret(t, app, repo.Id, "")
+	other.Set("name", "second-running-stack")
+	other.Set("worker", worker.Id)
+	other.Set("compose_file", "compose.yml")
+	other.Set("status", "active")
+	if err := app.Save(other); err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := scheduler.EnqueueDeployOperation(other.Id, "operator", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-d.entered:
+	case <-time.After(5 * time.Second):
+		await(secondID, "running")
+		t.Fatal("worker received no second deploy")
+	}
+	paused := createTestStackWithWebhookSecret(t, app, repo.Id, "")
+	paused.Set("name", "queued-stack")
+	paused.Set("status", "paused")
+	if err := app.Save(paused); err != nil {
+		t.Fatal(err)
+	}
+	queuedID, err := scheduler.EnqueueDeployOperation(paused.Id, "operator", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := await(queuedID, "queued")
+	if queued.GetDateTime("queued_at").IsZero() || !queued.GetDateTime("started_at").IsZero() || queued.GetString("sync_log") != "" {
+		t.Fatalf("operation should exist before reconcile starts: %v", queued.PublicExport())
+	}
+
 	close(d.release)
+	await(secondID, "success")
+	await(queuedID, "noop")
 	done := await(id, "success")
 	if done.GetInt("deployed_version") != 1 || done.GetString("deployed_commit") != sha || done.GetString("sync_log") == "" {
 		t.Fatalf("success lacks deploy evidence: %v", done.PublicExport())
@@ -251,6 +288,62 @@ func TestDeployOperationReconcile(t *testing.T) {
 	digests = protocol.ImageDigestObservation{}
 	if err := legacy.UnmarshalJSONField("image_digests", &digests); err != nil || digests.State != "unavailable" || !strings.Contains(digests.Reason, "image_digest_v1") {
 		t.Fatalf("legacy worker must provide a reason for missing digest evidence: %+v, %v", digests, err)
+	}
+
+	noop := await(enqueue(legacySHA), "noop")
+	if noop.GetString("deployed_commit") != legacySHA || noop.GetString("sync_log") == "" {
+		t.Fatalf("noop lost its enrolled revision or log: %v", noop.PublicExport())
+	}
+
+	stack, err = app.FindRecordById("stacks", stack.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stack.Set("wait_running_jobs", "always")
+	if err := app.Save(stack); err != nil {
+		t.Fatal(err)
+	}
+	job := createTestScheduledJob(t, app, repo.Id, "checkout-lock-test", "active")
+	runs, err := app.FindCollectionByNameOrId("job_runs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := core.NewRecord(runs)
+	run.Set("job", job.Id)
+	run.Set("status", "running")
+	run.Set("trigger", "manual")
+	if err := app.Save(run); err != nil {
+		t.Fatal(err)
+	}
+	waitingID := enqueue(legacySHA)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		op := await(waitingID, "running")
+		if op.GetString("sync_log") != "" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("operation never began waiting for the job")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	movedSHA := writeCompose("services:\n  web:\n    image: nginx:mainline\n", "head moved during job")
+	release, err := scheduler.LockRepositoryWorkspace(t.Context(), repo.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fetchErr := gitpkg.CloneOrFetchContext(t.Context(), repo.Id, remote, "main", nil, workspace)
+	release()
+	if fetchErr != nil {
+		t.Fatal(fetchErr)
+	}
+	run.Set("status", "success")
+	if err := app.Save(run); err != nil {
+		t.Fatal(err)
+	}
+	moved := await(waitingID, "commit_mismatch")
+	if moved.GetString("observed_commit") != movedSHA || moved.GetString("deployed_commit") != legacySHA {
+		t.Fatalf("checkout moved but the guarded operation continued: %v", moved.PublicExport())
 	}
 
 	failureSHA := writeCompose("services: [\n", "broken")

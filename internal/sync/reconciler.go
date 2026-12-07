@@ -145,9 +145,12 @@ func (r *Reconciler) ReconcileStack(ctx context.Context, stackID string, trigger
 
 func (r *Reconciler) reconcile(ctx context.Context, stackID, trigger string, queueTotal int, op *core.Record) (retErr error) {
 	mu := r.stackMutex(stackID)
+	before, _ := r.activeReconciles.Load(stackID)
 	if !mu.TryLock() {
 		if op != nil {
-			if entry, ok := r.activeReconciles.Load(stackID); ok {
+			// A new reconcile could take the lock between TryLock and Load.
+			// Only name the holder if the same entry spans both observations.
+			if entry, ok := r.activeReconciles.Load(stackID); ok && entry == before {
 				active := entry.(*activeReconcile)
 				op.Set("busy_operation_id", active.operationID)
 				if id := active.syncLogID.Load(); id != nil {
@@ -164,6 +167,11 @@ func (r *Reconciler) reconcile(ctx context.Context, stackID, trigger string, que
 	active := &activeReconcile{operation: op}
 	if op != nil {
 		active.operationID = op.Id
+	}
+	r.activeReconciles.Store(stackID, active)
+	defer r.activeReconciles.Delete(stackID)
+
+	if op != nil {
 		op.Set("state", "running")
 		op.Set("started_at", time.Now().UTC())
 		if err := r.app.Save(op); err != nil {
@@ -182,8 +190,6 @@ func (r *Reconciler) reconcile(ctx context.Context, stackID, trigger string, que
 			retErr = errors.Join(retErr, finishErr)
 		}()
 	}
-	r.activeReconciles.Store(stackID, active)
-	defer r.activeReconciles.Delete(stackID)
 
 	retErr = r.reconcileStackLocked(ctx, stackID, trigger, queueTotal, op)
 	if errors.Is(retErr, errReconcileDeferred) {
@@ -384,7 +390,7 @@ func (r *Reconciler) reconcileStackLocked(ctx context.Context, stackID, trigger 
 		gitRepo = reopened
 	}
 
-	if op != nil && op.GetString("expected_commit") != "" {
+	if op != nil {
 		head, err := gitRepo.Head()
 		if err != nil {
 			if restoreErr := r.saveRecordStatus(stack, "stacks", originalStatus, "restore status after reading Git HEAD failed"); restoreErr != nil {

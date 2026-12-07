@@ -158,10 +158,11 @@ func recoverDeployOperations(app core.App) error {
 	if err != nil {
 		return err
 	}
+	var recoveryErr error
 	for _, op := range operations {
 		if err := finishDeployOperation(app, op, "error", interruptedSyncMessage+" The deployment result is unknown."); err != nil {
-			return err
+			recoveryErr = errors.Join(recoveryErr, err)
 		}
 	}
-	return nil
+	return recoveryErr
 }

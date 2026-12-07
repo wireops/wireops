@@ -97,7 +97,6 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		projectName = compose.ProjectName(workDir)
 	}
 
-	var statuses []compose.ServiceStatus
 	var queryErr error
 	var observedAt time.Time
 
@@ -118,6 +117,7 @@ func (r *Reconciler) postDeployCheck(ctx context.Context, workerID, stackID, wor
 		case result.Error != "":
 			queryErr = fmt.Errorf("%s", result.Error)
 		default:
+			var statuses []compose.ServiceStatus
 			if err := json.Unmarshal([]byte(result.Output), &statuses); err != nil {
 				queryErr = fmt.Errorf("failed to parse status response: %w", err)
 			} else {
