@@ -420,10 +420,14 @@ func TestUnresolvedInterpolations(t *testing.T) {
 		{"defined but possibly empty", "value: '${SET:-${CONDITIONAL}} ${SET:+${ALSO_CONDITIONAL}}'", nil},
 		{"escaped, comment and key", "${KEY}: '$${LITERAL} $$BARE $$$ACTUAL' # ${COMMENT}", []string{"ACTUAL"}},
 		{"multiline", "value: |\n  ${UNSET:-false}\n  $NEEDED\n", []string{"NEEDED"}},
+		{"multiple documents", "value: $FIRST\n---\nvalue: ${SECOND:?required}\nother: $FIRST", []string{"FIRST", "SECOND"}},
+		{"alias used as value", "&anchor '${IMAGE:?required}': ignored\nimage: *anchor", []string{"IMAGE"}},
+		{"override and reset", "value: !override '${NEEDED:?required}'\nold: !reset '$IGNORED'\noldSequence: !reset ['$ALSO_IGNORED']", []string{"NEEDED"}},
+		{"nested fallback exceeds budget", "value: '" + strings.Repeat("${UNSET:-", 1600) + "$DEEP" + strings.Repeat("}", 1600) + "'\nother: $SHALLOW", []string{"SHALLOW"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := unresolvedInterpolations(tc.content, defined); !slices.Equal(got, tc.want) {
-				t.Errorf("unresolvedInterpolations(%q) = %v, want %v", tc.content, got, tc.want)
+				t.Errorf("unresolvedInterpolations() = %v, want %v", got, tc.want)
 			}
 		})
 	}

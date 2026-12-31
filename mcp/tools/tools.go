@@ -145,7 +145,7 @@ func registerReadTools(server *mcp.Server, c *client.Client) {
 
 	mcp.AddTool(server, &mcp.Tool{
 		Name:        "get_stack_resources",
-		Description: "List Docker volumes, bind mounts and networks actually attached to a wireops stack. partial=true means the result is not authoritative (for example an older worker or failed inspect); an empty inventory without partial confirms no resources were found. If the inventory times out, use get_stack_status for health and container states. stack is accepted as an alias for stack_id.",
+		Description: "List Docker volumes, bind mounts and networks actually attached to a wireops stack. partial=true means the result is not authoritative (for example an older worker or failed inspect); an empty inventory without partial confirms no resources were found. stack is accepted as an alias for stack_id.",
 		Annotations: readOnly(),
 	}, getStackResources(c))
 
