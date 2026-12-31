@@ -12,6 +12,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -727,31 +728,13 @@ func getStackResources(c *client.Client) mcp.ToolHandlerFor[models.StackIDInput,
 		var out any
 		path := "/api/custom/stacks/" + url.PathEscape(stackID) + "/resources"
 		if err := c.Get(ctx, apiKey, path, nil, &out); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("%w. Use get_stack_status for health and container states.", err)
+			}
 			return nil, nil, err
 		}
 		return nil, out, nil
 	}
-}
-
-// interpolationPattern matches a compose variable reference: ${NAME},
-// ${NAME:-default} and ${NAME?err} all capture NAME. $$NAME is a compose
-// escape and deliberately not matched.
-var interpolationPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}`)
-
-// unresolvedInterpolations returns the variable names referenced in content
-// that are not in defined, in first-appearance order and without duplicates.
-func unresolvedInterpolations(content string, defined map[string]bool) []string {
-	seen := map[string]bool{}
-	var missing []string
-	for _, match := range interpolationPattern.FindAllStringSubmatch(content, -1) {
-		name := match[1]
-		if defined[name] || seen[name] {
-			continue
-		}
-		seen[name] = true
-		missing = append(missing, name)
-	}
-	return missing
 }
 
 func getStackCompose(c *client.Client) mcp.ToolHandlerFor[models.StackIDInput, any] {
@@ -770,18 +753,15 @@ func getStackCompose(c *client.Client) mcp.ToolHandlerFor[models.StackIDInput, a
 			return nil, nil, err
 		}
 
-		// wireops renders with --no-interpolate, so a ${VAR} survives into the
-		// revision and is substituted by the worker at `compose up`. One that
-		// nothing defines becomes an empty string there — no error, no log
-		// line, just a service that behaves as if the value were "". Naming
-		// them here is the cheapest place to catch that.
+		// wireops renders with --no-interpolate. The worker resolves the
+		// remaining expressions at compose up.
 		if content, ok := out["content"].(string); ok && content != "" {
 			if missing := unresolvedVariablesForStack(ctx, c, apiKey, stackID, content); len(missing) > 0 {
-				out["_notice"] = fmt.Sprintf(
-					"These variables are referenced by the compose file but defined by neither the stack's env vars nor a global env var bound to it: %s. "+
-						"wireops deploys with --no-interpolate, so the worker substitutes them at `compose up` and an undefined one becomes an empty string silently. "+
-						"Run lint_compose with this stack's id to confirm against the full resolved env (it also sees the repository's own .env and SOPS keys), or set them with set_stack_env_vars.",
-					strings.Join(missing, ", "))
+				appendNotice(out, fmt.Sprintf(
+					"Compose references variables absent from the stack's own and bound global env vars (%s). "+
+						"At compose up, missing variables can resolve to blank strings or fail interpolation when required. "+
+						"Run lint_compose with this stack's id to check the full resolved env, including the repository's .env and SOPS keys.",
+					strings.Join(missing, ", ")))
 			}
 		}
 		return nil, out, nil

@@ -3,10 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
@@ -295,6 +297,41 @@ func TestGetStackResourcesPath(t *testing.T) {
 	}
 }
 
+func TestGetStackResourcesErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		hint string
+	}{
+		{"worker dispatch timeout", `{"error":"context deadline exceeded"}`, "get_stack_status for health and container states"},
+		{"offline worker", `{"error":"worker yellow is offline"}`, "check list_workers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/custom/stacks/stack0000000001/resources" {
+					t.Errorf("unexpected path: %s", r.URL.Path)
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+				writeFixture(w, tc.body)
+			}))
+			defer srv.Close()
+
+			handler := getStackResources(client.New(srv.URL))
+			_, out, err := handler(ctxWithKey(), nil, models.StackIDInput{StackID: "stack0000000001"})
+			var apiErr *client.APIError
+			if out != nil || !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusServiceUnavailable || apiErr.Body != tc.body {
+				t.Fatalf("got output %#v and error %v, want the original API failure", out, err)
+			}
+			if !strings.Contains(err.Error(), tc.hint) {
+				t.Errorf("error %q should include %q", err, tc.hint)
+			}
+			if tc.name == "worker dispatch timeout" && strings.Contains(err.Error(), "offline") {
+				t.Errorf("timeout %q should not suggest an offline worker", err)
+			}
+		})
+	}
+}
+
 func TestGetStackComposePath(t *testing.T) {
 	var paths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,9 +367,17 @@ func TestGetStackComposeNoticesUndefinedVariables(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/custom/stacks/stack0000000001/compose":
-			writeFixture(w, `{"content":"services:\n  broker:\n    image: mosquitto:2\n    environment:\n      USER: ${MQTT_USER}\n      PASS: ${MQTT_PASSWORD:-x}\n      HOST: ${DEFINED_HOST}\n"}`)
+			writeFixture(w, `{"content":"services:\n  broker:\n    image: mosquitto:2\n    environment:\n      USER: ${MQTT_USER}\n      SAFE_MODE: ${TRICKSTARR_SAFE_MODE:-false}\n      HOST: ${DEFINED_HOST}\n      TOKEN: ${BOUND_TOKEN}\n"}`)
 		case "/api/collections/stack_env_vars/records":
-			writeFixture(w, `{"items":[{"key":"DEFINED_HOST","secret":false}]}`)
+			if fields := r.URL.Query().Get("fields"); fields != "key,secret" {
+				t.Errorf("stack env projection = %q, want key,secret", fields)
+			}
+			writeFixture(w, `{"items":[{"key":"DEFINED_HOST","secret":true}]}`)
+		case "/api/collections/stack_global_env_vars/records":
+			if fields := r.URL.Query().Get("fields"); fields != "expand.global_env_var.key" {
+				t.Errorf("global env projection = %q, want expand.global_env_var.key", fields)
+			}
+			writeFixture(w, `{"items":[{"expand":{"global_env_var":{"key":"BOUND_TOKEN"}}}]}`)
 		default:
 			writeFixture(w, `{"items":[]}`)
 		}
@@ -348,14 +393,43 @@ func TestGetStackComposeNoticesUndefinedVariables(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected a notice naming the undefined variables, got %#v", out)
 	}
-	for _, want := range []string{"MQTT_USER", "MQTT_PASSWORD", "lint_compose"} {
+	for _, want := range []string{"MQTT_USER", "lint_compose"} {
 		if !strings.Contains(notice, want) {
 			t.Errorf("notice %q should mention %q", notice, want)
 		}
 	}
-	// A variable the stack does define must not be reported as missing.
-	if strings.Contains(notice, "DEFINED_HOST") {
-		t.Errorf("notice should not name a defined variable: %q", notice)
+	for _, name := range []string{"TRICKSTARR_SAFE_MODE", "DEFINED_HOST", "BOUND_TOKEN"} {
+		if strings.Contains(notice, name) {
+			t.Errorf("notice %q should omit %q", notice, name)
+		}
+	}
+}
+
+func TestUnresolvedInterpolations(t *testing.T) {
+	defined := map[string]bool{"SET": true}
+	for _, tc := range []struct {
+		name    string
+		content string
+		want    []string
+	}{
+		{"defaults", "value: '${UNSET:-false} ${UNSET-} ${UNSET:-}'", nil},
+		{"plain after default", "value: '${UNSET:-false} ${UNSET} $OTHER ${UNSET}'", []string{"UNSET", "OTHER"}},
+		{"required modifiers", "value: '${FIRST?required} ${SECOND:?required} ${SET:?required}'", []string{"FIRST", "SECOND"}},
+		{"alternate when unset", "value: '${UNSET+${SKIPPED}} ${UNSET:+${ALSO_SKIPPED}}'", nil},
+		{"nested fallback", "value: '${UNSET:-${ALSO_UNSET:-$NEEDED}} ${SET-${SKIPPED}} ${SET+${NEEDED_TOO}}'", []string{"NEEDED", "NEEDED_TOO"}},
+		{"defined but possibly empty", "value: '${SET:-${CONDITIONAL}} ${SET:+${ALSO_CONDITIONAL}}'", nil},
+		{"escaped, comment and key", "${KEY}: '$${LITERAL} $$BARE $$$ACTUAL' # ${COMMENT}", []string{"ACTUAL"}},
+		{"multiline", "value: |\n  ${UNSET:-false}\n  $NEEDED\n", []string{"NEEDED"}},
+		{"multiple documents", "value: $FIRST\n---\nvalue: ${SECOND:?required}\nother: $FIRST", []string{"FIRST", "SECOND"}},
+		{"alias used as value", "&anchor '${IMAGE:?required}': ignored\nimage: *anchor", []string{"IMAGE"}},
+		{"override and reset", "value: !override '${NEEDED:?required}'\nold: !reset '$IGNORED'\noldSequence: !reset ['$ALSO_IGNORED']", []string{"NEEDED"}},
+		{"nested fallback exceeds budget", "value: '" + strings.Repeat("${UNSET:-", 1600) + "$DEEP" + strings.Repeat("}", 1600) + "'\nother: $SHALLOW", []string{"SHALLOW"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := unresolvedInterpolations(tc.content, defined); !slices.Equal(got, tc.want) {
+				t.Errorf("unresolvedInterpolations() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/netip"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -235,6 +236,10 @@ func GetContainerStats(ctx context.Context, cli *dockerclient.Client, containerI
 	}, nil
 }
 
+// Keep optional sizes within a small part of the server's five-second
+// observation budget, leaving time to discover bind mounts and networks.
+const volumeSizeTimeout = time.Second
+
 // GetStackVolumes returns Docker volumes associated with a compose project.
 func GetStackVolumes(ctx context.Context, cli *dockerclient.Client, projectName string) ([]protocol.VolumeInfo, error) {
 	f := dockerclient.Filters{}
@@ -245,17 +250,14 @@ func GetStackVolumes(ctx context.Context, cli *dockerclient.Client, projectName 
 		return nil, err
 	}
 
-	// VolumeInspect may omit UsageData depending on the daemon API version. The
-	// daemon's disk-usage endpoint calculates it itself (equivalent to `docker
-	// system df -v`) and remains accessible through the worker's Docker socket.
-	// Scoped to volumes only so this doesn't also compute container/image/
-	// build-cache usage on every call.
-	diskUsageSizes := map[string]int64{}
-	// Verbose is what makes the daemon return the per-volume items, not just
-	// the totals.
-	diskUsageOpts := dockerclient.DiskUsageOptions{Volumes: true, Verbose: true}
-	if diskUsage, diskUsageErr := cli.DiskUsage(ctx, diskUsageOpts); diskUsageErr == nil {
-		diskUsageSizes = volumeUsageSizes(diskUsage.Volumes.Items)
+	// Docker's volume-only disk-usage scan still visits every volume on the
+	// host. Bound it and the per-volume inspect fallback together.
+	sizeCtx, cancelSizes := context.WithTimeout(ctx, volumeSizeTimeout)
+	var diskUsageSizes map[string]int64
+	if slices.ContainsFunc(resp.Items, func(v volume.Volume) bool { return v.UsageData == nil || v.UsageData.Size < 0 }) {
+		if usage, err := cli.DiskUsage(sizeCtx, dockerclient.DiskUsageOptions{Volumes: true, Verbose: true}); err == nil {
+			diskUsageSizes = volumeUsageSizes(usage.Volumes.Items)
+		}
 	}
 
 	infos := make([]protocol.VolumeInfo, 0, len(resp.Items))
@@ -263,8 +265,8 @@ func GetStackVolumes(ctx context.Context, cli *dockerclient.Client, projectName 
 		// UsageData is not consistently returned by VolumeList. Only fall back to
 		// inspecting the individual volume when disk-usage didn't already report
 		// its size, since inspect is a per-volume daemon round trip.
-		if _, hasUsage := diskUsageSizes[v.Name]; v.UsageData == nil && !hasUsage {
-			if inspected, inspectErr := cli.VolumeInspect(ctx, v.Name, dockerclient.VolumeInspectOptions{}); inspectErr == nil {
+		if _, hasUsage := diskUsageSizes[v.Name]; v.UsageData == nil && !hasUsage && sizeCtx.Err() == nil {
+			if inspected, inspectErr := cli.VolumeInspect(sizeCtx, v.Name, dockerclient.VolumeInspectOptions{}); inspectErr == nil {
 				v = inspected.Volume
 			} else {
 				log.Printf("failed to inspect volume %s: %v", v.Name, inspectErr)
@@ -292,6 +294,7 @@ func GetStackVolumes(ctx context.Context, cli *dockerclient.Client, projectName 
 		}
 		infos = append(infos, info)
 	}
+	cancelSizes()
 
 	bindMounts, err := getStackBindMounts(ctx, cli, projectName)
 	if err != nil {

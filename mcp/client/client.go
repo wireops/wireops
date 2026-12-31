@@ -77,6 +77,17 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("wireops API error: status=%d body=%s", e.StatusCode, e.Body)
 }
 
+// Is recognizes the deadline error returned by a timed-out worker dispatch.
+func (e *APIError) Is(target error) bool {
+	if target != context.DeadlineExceeded || e.StatusCode != http.StatusServiceUnavailable {
+		return false
+	}
+	var body struct {
+		Error string `json:"error"`
+	}
+	return json.Unmarshal([]byte(e.Body), &body) == nil && body.Error == target.Error()
+}
+
 // forbiddenBody is the shape rbac.Require returns on a 403: the human message
 // plus which capability was actually missing.
 type forbiddenBody struct {
@@ -116,6 +127,9 @@ func (e *APIError) Hint() string {
 	case http.StatusConflict:
 		return "the server refused this in the resource's current state; the body above says which precondition failed"
 	case http.StatusServiceUnavailable:
+		if e.Is(context.DeadlineExceeded) {
+			return "the server timed out waiting for a worker response"
+		}
 		return "most often the stack's worker is offline — check list_workers"
 	}
 	return ""
