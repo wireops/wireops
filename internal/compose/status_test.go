@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -242,6 +243,42 @@ func TestGetStackVolumesUsesDiskUsageSizes(t *testing.T) {
 	}
 	if len(got) != 1 || got[0].Name != "data" || got[0].SizeBytes == nil || *got[0].SizeBytes != 4096 {
 		t.Fatalf("GetStackVolumes() = %+v, want one volume named data with 4096 bytes", got)
+	}
+}
+
+func TestGetStackVolumesKeepsBindMountsWhenDiskUsageStalls(t *testing.T) {
+	cli := newFakeDockerClient(t, func(req *http.Request) (*http.Response, error) {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/volumes"):
+			return jsonResponse(t, http.StatusOK, volume.ListResponse{Volumes: []volume.Volume{
+				{Name: "myproject_data", Driver: "local"},
+			}}), nil
+		case strings.HasSuffix(req.URL.Path, "/system/df"):
+			<-req.Context().Done()
+			return nil, req.Context().Err()
+		case strings.HasSuffix(req.URL.Path, "/containers/json"):
+			return jsonResponse(t, http.StatusOK, []container.Summary{{ID: "c1"}}), nil
+		case strings.HasSuffix(req.URL.Path, "/containers/c1/json"):
+			return jsonResponse(t, http.StatusOK, container.InspectResponse{
+				Mounts: []container.MountPoint{{Type: mount.TypeBind, Source: "/host/config", Destination: "/config"}},
+			}), nil
+		default:
+			t.Fatalf("unexpected request: %s", req.URL.Path)
+			return nil, nil
+		}
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	got, err := GetStackVolumes(ctx, cli, "myproject")
+	if err != nil {
+		t.Fatalf("GetStackVolumes returned error: %v", err)
+	}
+	if len(got) != 2 || got[0].DockerName != "myproject_data" || got[0].SizeBytes != nil || got[1].Destination != "/config" {
+		t.Fatalf("GetStackVolumes() = %+v, want one volume with an unknown size and one bind mount", got)
 	}
 }
 
