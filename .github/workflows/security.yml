@@ -68,7 +68,7 @@ jobs:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
 
-      - name: Fail on fixable CRITICAL/HIGH findings
+      - name: Fail on fixable CRITICAL/HIGH/MEDIUM findings
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_SKIP_DB_UPDATE: "true"
@@ -82,6 +82,6 @@ jobs:
           skip-dirs: .cache
           scanners: vuln,secret,misconfig
           ignore-unfixed: true
-          severity: CRITICAL,HIGH
+          severity: CRITICAL,HIGH,MEDIUM
           format: table
           exit-code: "1"

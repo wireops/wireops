@@ -329,6 +329,15 @@ changes in a minor release.
   CVE-2026-97048, CVE-2026-97049, CVE-2026-97050, CVE-2026-97053). Each entry
   is scoped to one plugin binary and one package version; the same advisory
   anywhere else still fails the gate, and code scanning keeps reporting them.
+- Fail the Trivy gates on MEDIUM findings too, in the server, worker and MCP
+  images and in the repository scan. Until 2027-01-31, `.trivyignore.yaml`
+  also accepts the 31 MEDIUM findings present today in Docker's official
+  plugin binaries: 15 in `docker-buildx` v0.39.1 (CVE-2026-33997,
+  CVE-2026-92542, CVE-2026-162186, CVE-2026-162188, CVE-2026-162195) and 16 in
+  `docker-compose` v5.8.1 (CVE-2026-97045, CVE-2026-128085, CVE-2026-162186,
+  CVE-2026-162188, CVE-2026-162195). They are scoped like the entries above
+  and stay visible in code scanning. The dependency review and `npm audit`
+  gates still start at HIGH.
 - Add `actions/dependency-review-action` to pull requests: a PR that adds or
   updates a dependency with a high or critical advisory fails.
 - Drop Snyk: the README badge is replaced by the `Security` workflow's.

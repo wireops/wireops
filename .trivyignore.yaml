@@ -4,11 +4,13 @@
 # package of one file. Remove entries as soon as the fix ships; do not extend
 # expired_at without the owner's sign-off.
 #
-# All 18 entries below come from the docker-buildx v0.39.1 and docker-compose
+# All entries below come from the docker-buildx v0.39.1 and docker-compose
 # v5.8.1 CLI plugins that Dockerfile.server and Dockerfile.worker copy from
-# docker:29-cli. Those are the latest upstream releases and were built with
-# Go 1.27.4 and older golang.org/x/net / moby/go-archive, so there is nothing
-# to bump on our side until Docker publishes a rebuilt image.
+# docker:29-cli. Those are Docker's official binaries and the latest upstream
+# releases, built with Go 1.27.4 and older golang.org/x/net, OpenTelemetry,
+# moby/go-archive and docker/docker modules, so there is nothing to bump on our
+# side until Docker publishes a rebuilt image. The 31 entries under the
+# "MEDIUM findings" comment were added when the gate started covering MEDIUM.
 vulnerabilities:
   - id: CVE-2026-17106
     paths:
@@ -135,4 +137,222 @@ vulnerabilities:
     purls:
       - "pkg:golang/stdlib@v1.27.4"
     statement: "stdlib in the docker-compose plugin from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  # MEDIUM findings: 15 in docker-buildx, 16 in docker-compose.
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.47.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-33997
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/github.com/docker/docker@v28.5.2%2Bincompatible"
+    statement: "github.com/docker/docker in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-92542
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-buildx"
+    purls:
+      - "pkg:golang/github.com/docker/docker@v28.5.2%2Bincompatible"
+    statement: "github.com/docker/docker in the official docker-buildx plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-128085
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/sdk@v1.46.0"
+    statement: "go.opentelemetry.io/otel/sdk in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-128085
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/trace@v1.46.0"
+    statement: "go.opentelemetry.io/otel/trace in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162186
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162188
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-162195
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp@v1.46.0"
+    statement: "go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
+    expired_at: 2027-01-31
+  - id: CVE-2026-97045
+    paths:
+      - "usr/local/libexec/docker/cli-plugins/docker-compose"
+    purls:
+      - "pkg:golang/golang.org/x/net@v0.60.0"
+    statement: "golang.org/x/net in the official docker-compose plugin binary from the upstream docker:29-cli image; no rebuilt release available yet."
     expired_at: 2027-01-31

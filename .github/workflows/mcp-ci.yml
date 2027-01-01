@@ -122,7 +122,7 @@ jobs:
       # .trivyignore.yaml holds owner-approved, time-boxed exceptions, each
       # scoped to one package in one file. It applies to this gate only: the
       # SARIF above keeps reporting them, so code scanning still tracks them.
-      - name: Fail on fixable CRITICAL/HIGH vulnerabilities
+      - name: Fail on fixable CRITICAL/HIGH/MEDIUM vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         env:
           TRIVY_SKIP_DB_UPDATE: "true"
@@ -134,6 +134,6 @@ jobs:
           trivyignores: .trivyignore.yaml
           scanners: vuln
           ignore-unfixed: true
-          severity: CRITICAL,HIGH
+          severity: CRITICAL,HIGH,MEDIUM
           format: table
           exit-code: "1"
