@@ -3,7 +3,6 @@ package routes
 import (
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -363,8 +362,7 @@ func RegisterJobRoutes(r *router.Router[*core.RequestEvent], app core.App, sched
 			return e.JSON(http.StatusBadRequest, map[string]string{"error": "invalid job_file path"})
 		}
 
-		full := filepath.Join(repoWorkspace, repoID, clean)
-		data, err := os.ReadFile(full)
+		data, err := safepath.ReadFile(filepath.Join(repoWorkspace, repoID), clean)
 		if err != nil {
 			return e.JSON(http.StatusNotFound, map[string]string{"error": "job file not found"})
 		}

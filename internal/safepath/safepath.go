@@ -118,8 +118,8 @@ func ValidateContainerMountPath(target string) error {
 // OpenRoot resolves dir against root (root defaults to dir itself when
 // empty — a caller with no meaningful containment boundary still gets a dir
 // that can't escape itself) and opens an os.Root scoped to root, so every
-// subsequent path resolved against it follows in-root symlinks but refuses
-// any that escape root. Returns dir's root-relative path alongside it, for
+// subsequent path resolved against it follows relative in-root symlinks but
+// refuses absolute ones and any that escape root. Returns dir's root-relative path alongside it, for
 // joining a filename onto before an r.Open/r.Lstat/r.ReadFile call.
 //
 // This exists because a plain os.Lstat/os.Open on a path built by joining
@@ -152,6 +152,21 @@ func OpenRoot(root, dir string) (*os.Root, string, error) {
 		return nil, "", fmt.Errorf("cannot open root %q: %w", rootDir, err)
 	}
 	return r, rel, nil
+}
+
+// ReadFile reads rel (a path relative to root) through an os.Root scoped to
+// root: relative symlinks that stay inside root are followed, any that lead out
+// of it are refused, and so are absolute ones wherever they point. Use it for
+// every read of a caller-selected file in a repository checkout, where
+// CleanRelativePath alone only vets the literal string and not what it resolves
+// to on disk.
+func ReadFile(root, rel string) ([]byte, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open root %q: %w", root, err)
+	}
+	defer r.Close()
+	return r.ReadFile(rel)
 }
 
 // CleanRelativePath validates that a path is relative and does not contain traversal,

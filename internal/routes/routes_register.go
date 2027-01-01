@@ -186,6 +186,14 @@ func skipDir(name string) bool {
 }
 
 func (rr routeRegistrar) listYAMLFiles(repoDir string, filter func([]byte) bool) ([]string, error) {
+	// WalkDir reports a symlink as a plain entry and opening it would follow
+	// it, so the reads below go through a root scoped to the checkout.
+	root, err := os.OpenRoot(repoDir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
 	var candidates []string
 	if err := filepath.WalkDir(repoDir, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -222,7 +230,11 @@ func (rr routeRegistrar) listYAMLFiles(repoDir string, filter func([]byte) bool)
 			defer wg.Done()
 			defer func() { <-sem }()
 
-			f, err := os.Open(p)
+			rel, err := filepath.Rel(repoDir, p)
+			if err != nil {
+				return
+			}
+			f, err := root.Open(rel)
 			if err != nil {
 				return
 			}
@@ -232,10 +244,6 @@ func (rr routeRegistrar) listYAMLFiles(repoDir string, filter func([]byte) bool)
 				return
 			}
 			if !filter(data) {
-				return
-			}
-			rel, err := filepath.Rel(repoDir, p)
-			if err != nil {
 				return
 			}
 			mu.Lock()

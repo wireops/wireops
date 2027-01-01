@@ -430,3 +430,34 @@ func stringsContains(s, substr string) bool {
 	}
 	return false
 }
+
+func TestParseJobFileStaysInsideRepository(t *testing.T) {
+	const content = "name: Cleanup\ndescription: d\nimage: alpine\ncron: \"0 2 * * *\"\nresources:\n  cpu: \"0.5\"\n  memory: 512m\n  timeout: 10m\n"
+	workspace := t.TempDir()
+	repoDir := filepath.Join(workspace, "repo1")
+	if err := os.MkdirAll(repoDir, 0o755); err != nil {
+		t.Fatalf("create repo dir: %v", err)
+	}
+	// Valid job files on both sides, so only the location can make a difference.
+	outside := filepath.Join(workspace, "outside.yaml")
+	for _, path := range []string{outside, filepath.Join(repoDir, "job.yaml")} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	if err := os.Symlink("job.yaml", filepath.Join(repoDir, "inside.yaml")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repoDir, "escape.yaml")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	for _, file := range []string{"job.yaml", "inside.yaml"} {
+		if _, err := ParseJobFile(workspace, "repo1", file); err != nil {
+			t.Errorf("ParseJobFile(%q): %v", file, err)
+		}
+	}
+	if _, err := ParseJobFile(workspace, "repo1", "escape.yaml"); err == nil {
+		t.Error("expected a symlink leading out of the repository to be refused")
+	}
+}

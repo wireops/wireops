@@ -14,7 +14,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -100,21 +99,7 @@ func ParseWireopsFile(repoWorkspace, repoID, filePath string) (*Definition, erro
 		return nil, fmt.Errorf("invalid wireops_file path: must be wireops.yaml or wireops.yml, got %q", filePath)
 	}
 
-	base := filepath.Join(repoWorkspace, repoID)
-	baseAbs, err := filepath.Abs(base)
-	if err != nil {
-		return nil, fmt.Errorf("cannot resolve repository base path: %w", err)
-	}
-	fullAbs, err := filepath.Abs(filepath.Join(baseAbs, clean))
-	if err != nil {
-		return nil, fmt.Errorf("cannot resolve wireops file path %q: %w", filePath, err)
-	}
-	rel, err := filepath.Rel(baseAbs, fullAbs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("invalid wireops_file path: escapes repository directory: %q", filePath)
-	}
-
-	data, err := os.ReadFile(fullAbs)
+	data, err := safepath.ReadFile(filepath.Join(repoWorkspace, repoID), clean)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read wireops file %q: %w", filePath, err)
 	}

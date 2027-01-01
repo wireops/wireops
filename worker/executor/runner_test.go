@@ -213,6 +213,31 @@ func TestPrepareJobConfigFilesRejectsRelPathTraversal(t *testing.T) {
 	}
 }
 
+// A symlink planted in the jobs directory must not redirect a write.
+func TestPrepareJobConfigFilesRefusesSymlinkOutOfJobsDir(t *testing.T) {
+	tmpDir := t.TempDir()
+	oldStackDir := stackDir
+	stackDir = tmpDir
+	defer func() { stackDir = oldStackDir }()
+
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tmpDir, "jobs"), 0o755); err != nil {
+		t.Fatalf("create jobs dir: %v", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(tmpDir, "jobs", "run-6")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	specs := []protocol.ConfigFileSpec{
+		{Name: "a", Target: "/a", ContentB64: base64.StdEncoding.EncodeToString([]byte("A"))},
+	}
+	if _, _, err := prepareJobConfigFiles("run-6", specs); err == nil {
+		t.Fatal("expected a job dir that leads out of the jobs directory to be refused")
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("outside dir = %v, %v, want it untouched", entries, err)
+	}
+}
+
 func TestPrepareJobConfigFilesEmpty(t *testing.T) {
 	tmpDir := t.TempDir()
 	oldStackDir := stackDir

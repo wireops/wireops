@@ -433,3 +433,33 @@ services:
 		})
 	}
 }
+
+func TestParseWireopsFileStaysInsideRepository(t *testing.T) {
+	const content = "version: wireops.v1\nname: api\n"
+	workspace := t.TempDir()
+	repoDir := filepath.Join(workspace, "repo1")
+	outsideDir := filepath.Join(workspace, "outside")
+	for _, dir := range []string{filepath.Join(repoDir, "apps"), outsideDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "wireops.yaml"), []byte(content), 0o600); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+	}
+	if err := os.Symlink("apps", filepath.Join(repoDir, "inside")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+	if err := os.Symlink(outsideDir, filepath.Join(repoDir, "escape")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	for _, file := range []string{"apps/wireops.yaml", "inside/wireops.yaml"} {
+		if _, err := ParseWireopsFile(workspace, "repo1", file); err != nil {
+			t.Errorf("ParseWireopsFile(%q): %v", file, err)
+		}
+	}
+	if _, err := ParseWireopsFile(workspace, "repo1", "escape/wireops.yaml"); err == nil {
+		t.Error("expected a symlinked directory leading out of the repository to be refused")
+	}
+}

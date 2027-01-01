@@ -3,6 +3,7 @@ package routes
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -41,9 +42,17 @@ func resolveWireopsComposeFile(repoDir, wireopsFile string, def *manifest.Defini
 	}
 
 	dir := filepath.Dir(cleanWireopsFile)
-	absDir := filepath.Join(repoDir, dir)
 
-	entries, err := os.ReadDir(absDir)
+	// Repository content is attacker-influenced and git keeps symlinks, so
+	// neither the directory nor its entries may resolve outside the checkout.
+	root, err := os.OpenRoot(repoDir)
+	if err != nil {
+		def.ResolutionError = fmt.Sprintf("cannot open repository checkout: %v", err)
+		return
+	}
+	defer root.Close()
+
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 	if err != nil {
 		def.ResolutionError = fmt.Sprintf("cannot read directory %q: %v", dir, err)
 		return
@@ -55,7 +64,7 @@ func resolveWireopsComposeFile(repoDir, wireopsFile string, def *manifest.Defini
 		if entry.IsDir() {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(absDir, entry.Name()))
+		data, err := root.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			continue
 		}
