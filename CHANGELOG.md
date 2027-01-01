@@ -251,9 +251,10 @@ changes in a minor release.
 
 - Files read from a repository checkout (job definitions, `wireops.yaml`, and
   the compose, job and manifest listings) are now confined to that checkout. A
-  symlink that leads out of the repository is refused; symlinks within it keep
-  working. The worker confines job config files to its jobs directory in the
-  same way, and refuses malformed message IDs.
+  symlink that leads out of the repository is refused, and so is any absolute
+  symlink; relative symlinks within the repository keep working. The worker
+  confines job config files to its jobs directory in the same way, and refuses
+  malformed message IDs.
 - Update the frontend build's transitive `glob`, `minimatch`, `tar` and
   `postcss-selector-parser`, clearing eleven low and medium advisories. They
   run only at build time and are not part of the shipped SPA.

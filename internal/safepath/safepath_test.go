@@ -297,9 +297,10 @@ func TestReadFileStaysInsideRoot(t *testing.T) {
 		t.Fatalf("write plain file: %v", err)
 	}
 	for link, target := range map[string]string{
-		"inside.txt":   filepath.Join("sub", "plain.txt"),
-		"absolute.txt": filepath.Join(outside, "secret.txt"),
-		"escape":       outside,
+		"inside.txt":          filepath.Join("sub", "plain.txt"),
+		"absolute.txt":        filepath.Join(outside, "secret.txt"),
+		"absolute-inside.txt": filepath.Join(root, "sub", "plain.txt"),
+		"escape":              outside,
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
 			t.Fatalf("create symlink %s: %v", link, err)
@@ -312,7 +313,7 @@ func TestReadFileStaysInsideRoot(t *testing.T) {
 			t.Errorf("ReadFile(%q) = %q, %v, want %q", rel, data, err, "ok")
 		}
 	}
-	for _, rel := range []string{"absolute.txt", "escape/secret.txt", "../" + filepath.Base(outside) + "/secret.txt"} {
+	for _, rel := range []string{"absolute.txt", "absolute-inside.txt", "escape/secret.txt", "../" + filepath.Base(outside) + "/secret.txt"} {
 		if data, err := ReadFile(root, rel); err == nil {
 			t.Errorf("ReadFile(%q) = %q, want it refused", rel, data)
 		}
