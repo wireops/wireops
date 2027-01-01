@@ -12,7 +12,7 @@ COPY pkg/ ./pkg/
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o wireops-worker ./worker/main.go
 
 # Stage 3: Runtime — minimal image with docker CLI
-FROM alpine:3.24
+FROM alpine:3.25
 # The alpine:3.24 image lags behind the 3.24 package repository; upgrade so
 # security fixes published since it was built (busybox, OpenSSL, ...) ship.
 RUN apk upgrade --no-cache \
