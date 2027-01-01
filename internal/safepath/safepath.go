@@ -154,6 +154,20 @@ func OpenRoot(root, dir string) (*os.Root, string, error) {
 	return r, rel, nil
 }
 
+// ReadFile reads rel (a path relative to root) through an os.Root scoped to
+// root: symlinks that stay inside root are followed, any that lead out of it
+// are refused. Use it for every read of a caller-selected file in a repository
+// checkout, where CleanRelativePath alone only vets the literal string and not
+// what it resolves to on disk.
+func ReadFile(root, rel string) ([]byte, error) {
+	r, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("cannot open root %q: %w", root, err)
+	}
+	defer r.Close()
+	return r.ReadFile(rel)
+}
+
 // CleanRelativePath validates that a path is relative and does not contain traversal,
 // returning the cleaned path or an error.
 func CleanRelativePath(p string) (string, error) {

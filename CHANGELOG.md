@@ -249,6 +249,14 @@ changes in a minor release.
 
 ### Security
 
+- Files read from a repository checkout (job definitions, `wireops.yaml`, and
+  the compose, job and manifest listings) are now confined to that checkout. A
+  symlink that leads out of the repository is refused; symlinks within it keep
+  working. The worker confines job config files to its jobs directory in the
+  same way, and refuses malformed message IDs.
+- Update the frontend build's transitive `glob`, `minimatch`, `tar` and
+  `postcss-selector-parser`, clearing eleven low and medium advisories. They
+  run only at build time and are not part of the shipped SPA.
 - Pin the frontend build's transitive `node-forge` to 1.4.3 (pulled in by
   Nitro's dev-server `listhen`), clearing four advisories (TLS client crashes,
   a header-trimming ReDoS and Ed25519 small-order key acceptance). It runs

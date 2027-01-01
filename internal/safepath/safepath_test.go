@@ -283,3 +283,41 @@ func TestOpenRootReturnsNotExistForMissingRoot(t *testing.T) {
 		t.Fatalf("expected errors.Is(err, fs.ErrNotExist), got: %v", err)
 	}
 }
+
+func TestReadFileStaysInsideRoot(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("nope"), 0o600); err != nil {
+		t.Fatalf("write outside target: %v", err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatalf("create sub: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "plain.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatalf("write plain file: %v", err)
+	}
+	for link, target := range map[string]string{
+		"inside.txt":   filepath.Join("sub", "plain.txt"),
+		"absolute.txt": filepath.Join(outside, "secret.txt"),
+		"escape":       outside,
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatalf("create symlink %s: %v", link, err)
+		}
+	}
+
+	for _, rel := range []string{"sub/plain.txt", "inside.txt"} {
+		data, err := ReadFile(root, rel)
+		if err != nil || string(data) != "ok" {
+			t.Errorf("ReadFile(%q) = %q, %v, want %q", rel, data, err, "ok")
+		}
+	}
+	for _, rel := range []string{"absolute.txt", "escape/secret.txt", "../" + filepath.Base(outside) + "/secret.txt"} {
+		if data, err := ReadFile(root, rel); err == nil {
+			t.Errorf("ReadFile(%q) = %q, want it refused", rel, data)
+		}
+	}
+	if _, err := ReadFile(filepath.Join(root, "missing"), "a"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing root: err = %v, want fs.ErrNotExist", err)
+	}
+}

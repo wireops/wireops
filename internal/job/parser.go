@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -82,8 +81,7 @@ func ParseJobFile(repoWorkspace, repoID, filePath string) (*Definition, error) {
 		return nil, fmt.Errorf("invalid job_file path: %w", err)
 	}
 
-	full := filepath.Join(repoWorkspace, repoID, clean)
-	data, err := os.ReadFile(full)
+	data, err := safepath.ReadFile(filepath.Join(repoWorkspace, repoID), clean)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read job file %q: %w", filePath, err)
 	}
