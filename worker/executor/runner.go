@@ -934,15 +934,29 @@ func prepareJobConfigFiles(jobRunID string, files []protocol.ConfigFileSpec) ([]
 		return nil, noop, fmt.Errorf("invalid job run id: %w", err)
 	}
 
-	// Directory-source binds (groupDir below) are mounted directly into the
+	// Directory-source binds (relGroupDir below) are mounted directly into the
 	// job container, and RunJob never forces --user root — the container's
 	// image may run as an arbitrary non-root UID. That UID needs at least
 	// read+execute on every directory in the bind path to traverse it, so
 	// these are 0755, not 0700 (files themselves stay locked down by
 	// configFileMode, default 0444 world-readable, which is what actually
 	// gates content access here).
-	dir := filepath.Join(stackDir, "jobs", jobRunID, "configs")
-	if err := os.MkdirAll(dir, 0755); err != nil { // lgtm[go/path-injection] -- jobRunID validated above via safepath.ValidateConfigName (rejects '/', '\\', '.', leading '.')
+	//
+	// Everything below is written through an os.Root on the jobs directory, so
+	// a name that got past the validation still could not leave it.
+	jobsDir := filepath.Join(stackDir, "jobs")
+	if err := os.MkdirAll(jobsDir, 0755); err != nil {
+		return nil, noop, fmt.Errorf("failed to create jobs dir: %w", err)
+	}
+	root, err := os.OpenRoot(jobsDir)
+	if err != nil {
+		return nil, noop, fmt.Errorf("failed to open jobs dir: %w", err)
+	}
+	defer root.Close()
+
+	relDir := filepath.Join(jobRunID, "configs")
+	dir := filepath.Join(jobsDir, relDir)
+	if err := root.MkdirAll(relDir, 0755); err != nil {
 		return nil, noop, fmt.Errorf("failed to create job config dir: %w", err)
 	}
 	cleanup := func() {
@@ -989,17 +1003,16 @@ func prepareJobConfigFiles(jobRunID string, files []protocol.ConfigFileSpec) ([]
 				cleanup()
 				return nil, noop, fmt.Errorf("failed to decode config %q: %w", f.Name, err)
 			}
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, content, configFileMode(f.Mode)); err != nil { // lgtm[go/path-injection] -- name validated above via safepath.ValidateConfigName
+			if err := root.WriteFile(filepath.Join(relDir, name), content, configFileMode(f.Mode)); err != nil {
 				cleanup()
 				return nil, noop, fmt.Errorf("failed to write config %q: %w", f.Name, err)
 			}
-			volumes = append(volumes, path+":"+f.Target+":ro")
+			volumes = append(volumes, filepath.Join(dir, name)+":"+f.Target+":ro")
 			continue
 		}
 
-		groupDir := filepath.Join(dir, name)
-		if err := os.MkdirAll(groupDir, 0755); err != nil { // lgtm[go/path-injection] -- name validated above via safepath.ValidateConfigName
+		relGroupDir := filepath.Join(relDir, name)
+		if err := root.MkdirAll(relGroupDir, 0755); err != nil {
 			cleanup()
 			return nil, noop, fmt.Errorf("failed to create config dir %q: %w", name, err)
 		}
@@ -1009,17 +1022,17 @@ func prepareJobConfigFiles(jobRunID string, files []protocol.ConfigFileSpec) ([]
 				cleanup()
 				return nil, noop, fmt.Errorf("failed to decode config %q: %w", f.Name, err)
 			}
-			path := filepath.Join(groupDir, filepath.FromSlash(f.RelPath))
-			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil { // lgtm[go/path-injection] -- f.RelPath validated above via safepath.CleanRelativePath (rejects '..' and absolute paths)
+			relPath := filepath.Join(relGroupDir, filepath.FromSlash(f.RelPath))
+			if err := root.MkdirAll(filepath.Dir(relPath), 0755); err != nil {
 				cleanup()
 				return nil, noop, fmt.Errorf("failed to create config dir for %q: %w", f.Name, err)
 			}
-			if err := os.WriteFile(path, content, configFileMode(f.Mode)); err != nil { // lgtm[go/path-injection] -- f.RelPath validated above via safepath.CleanRelativePath
+			if err := root.WriteFile(relPath, content, configFileMode(f.Mode)); err != nil {
 				cleanup()
 				return nil, noop, fmt.Errorf("failed to write config %q: %w", f.Name, err)
 			}
 		}
-		volumes = append(volumes, groupDir+":"+specs[0].Target+":ro")
+		volumes = append(volumes, filepath.Join(dir, name)+":"+specs[0].Target+":ro")
 	}
 
 	return volumes, cleanup, nil

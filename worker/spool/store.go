@@ -108,11 +108,24 @@ func deriveKey(token string) ([]byte, error) {
 	return key, nil
 }
 
+// validateMessageID checks that a message ID names a single entry of the
+// pending directory. IDs become file names here, and the one in an ack comes
+// straight from the server connection.
+func validateMessageID(messageID string) error {
+	if messageID == "" {
+		return fmt.Errorf("message id is required")
+	}
+	if !filepath.IsLocal(messageID) || messageID == "." || strings.ContainsAny(messageID, `/\`) {
+		return fmt.Errorf("invalid message id: %q", messageID)
+	}
+	return nil
+}
+
 func (s *Store) Enqueue(messageID, kind string, env protocol.Envelope) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if messageID == "" {
-		return fmt.Errorf("message id is required")
+	if err := validateMessageID(messageID); err != nil {
+		return err
 	}
 	payload, err := json.Marshal(env)
 	if err != nil {
@@ -149,6 +162,9 @@ func (s *Store) Ack(messageID string) error {
 	defer s.mu.Unlock()
 	if messageID == "" {
 		return nil
+	}
+	if err := validateMessageID(messageID); err != nil {
+		return err
 	}
 	path := s.pathForMessage(messageID)
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
